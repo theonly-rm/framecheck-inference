@@ -909,7 +909,7 @@ export async function analyzeVideoInBrowser(
 
       for (let i = 0; i < sampleCount; i += 1) {
         notify(`Scanning scene frame ${i + 1} of ${sampleCount}…`);
-        const t = sampleCount === 1 ? startT : startT + ((endT - startT) * i) / (sampleCount - 1);
+        const t = startT + ((endT - startT) * i) / (sampleCount - 1);
         await seekVideo(video, t);
         frameCtx.drawImage(video, 0, 0, width, height);
 
