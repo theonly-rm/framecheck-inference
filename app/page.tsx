@@ -29,7 +29,7 @@ type FrameEvidence = {
   timestamp: number;
   score: number;
   activation?: string | null;
-  score_kind: "frame_score" | "temporal_influence";
+  score_kind: "frame_score" | "temporal_influence" | "ai_frame_score";
 };
 
 type ModelComparison = {
@@ -89,6 +89,7 @@ type Analysis = {
       threshold: number;
     }[];
   } | null;
+  provenance_note?: string | null;
   warning?: string;
 };
 
@@ -222,7 +223,18 @@ function ModelComparisonView({ models: comparison }: { models: ModelComparison[]
   );
 }
 
-function QualityChecks({ quality }: { quality: NonNullable<Analysis["quality"]> }) {
+function QualityChecks({
+  quality,
+  isAiMode,
+  provenanceNote,
+  onSwitchToAiVideo,
+}: {
+  quality: NonNullable<Analysis["quality"]>;
+  isAiMode: boolean;
+  provenanceNote?: string | null;
+  onSwitchToAiVideo?: () => void;
+}) {
+  const missingFaces = !isAiMode && quality.checks.some((c) => c.code === "few_faces");
   return (
     <section className="subpanel" aria-label="Clip quality checks">
       <div className="subpanel-head">
@@ -239,7 +251,12 @@ function QualityChecks({ quality }: { quality: NonNullable<Analysis["quality"]> 
         <span>{quality.duration_seconds.toFixed(1)}s</span>
         <span>{quality.resolution.width}×{quality.resolution.height}</span>
         <span>~{Math.round(quality.estimated_bitrate_kbps)} kb/s</span>
-        <span>{quality.usable_faces}/{quality.sampled_frames} faces detected</span>
+        {isAiMode ? (
+          <span>{quality.sampled_frames} full scenes analyzed</span>
+        ) : (
+          <span>{quality.usable_faces}/{quality.sampled_frames} faces detected</span>
+        )}
+        {provenanceNote && <span>{provenanceNote}</span>}
       </div>
 
       {quality.checks.length > 0 && (
@@ -256,6 +273,14 @@ function QualityChecks({ quality }: { quality: NonNullable<Analysis["quality"]> 
       {quality.inconclusive_reasons.length > 0 && (
         <div className="inline-error">
           <strong>Marked inconclusive:</strong> {quality.inconclusive_reasons.join(" · ")}
+        </div>
+      )}
+
+      {missingFaces && onSwitchToAiVideo && (
+        <div className="notice-actions" style={{ marginTop: 10 }}>
+          <button type="button" className="secondary-btn" onClick={onSwitchToAiVideo}>
+            <Sparkles size={13} /> Scan as AI-generated video (no face needed)
+          </button>
         </div>
       )}
     </section>
@@ -292,6 +317,8 @@ function RobustnessLab({ robustness }: { robustness: NonNullable<Analysis["robus
 export default function Home() {
   const { user } = useAuth();
   const [file, setFile] = useState<File | null>(null);
+  const [scanFocus, setScanFocus] = useState<"face_deepfake" | "ai_video">("face_deepfake");
+  const [lastFaceModel, setLastFaceModel] = useState("EfficientNet-B0");
   const [model, setModel] = useState("EfficientNet-B0");
   const [busy, setBusy] = useState(false);
   const [progressLabel, setProgressLabel] = useState("");
@@ -481,9 +508,17 @@ export default function Home() {
   }
 
   const activeEvidence = result?.evidence?.[selectedEvidenceIndex];
+  const isAiResult = Boolean(
+    result?.evidence?.[0]?.score_kind === "ai_frame_score" ||
+    result?.model.includes("ai_video_vit") ||
+    result?.label === "AI-generated" ||
+    result?.label === "Likely real"
+  );
   const verdictTone = result?.inconclusive
     ? "uncertain"
-    : result?.label.toLowerCase().includes("fake") || result?.label.toLowerCase().includes("manip")
+    : result?.label.toLowerCase().includes("fake") ||
+        result?.label.toLowerCase().includes("manip") ||
+        result?.label.toLowerCase().includes("ai-generated")
       ? "fake"
       : "real";
 
@@ -493,9 +528,9 @@ export default function Home() {
       <main className="page-main">
         <div className="page-intro">
           <div>
-            <h1>Check a video for face manipulation</h1>
+            <h1>Check a video for AI generation or face manipulation</h1>
             <p>
-              Upload a clip to inspect face frames across spatial and temporal models, check video quality warnings, and review confidence limits.
+              Detect full-scene AI-generated videos (Sora, Veo, Runway, Kling) or inspect face crops for deepfake manipulation across spatial and temporal models.
             </p>
           </div>
           <div className="status-pill" title={inferenceReady ? (processingMode === "browser" ? "Models run directly inside your browser" : "Connected to inference backend") : "Scanning engine not yet loaded"}>
@@ -560,26 +595,73 @@ export default function Home() {
             {error && <div className="inline-error">{error}</div>}
 
             <div className="controls-stack">
-              <label className="control-row">
-                <div className="control-copy">
-                  <strong>Detection model</strong>
-                  <span>
-                    {processingMode === "browser"
-                      ? "EfficientNet-B0 runs locally on your device"
-                      : "Compare all three detectors or run a single model"}
-                  </span>
+              <div className="scan-mode-tabs" role="tablist" aria-label="Detection focus">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={scanFocus === "face_deepfake"}
+                  className={`scan-mode-tab ${scanFocus === "face_deepfake" ? "active" : ""}`}
+                  onClick={() => {
+                    setScanFocus("face_deepfake");
+                    setModel(lastFaceModel);
+                  }}
+                >
+                  <ScanFace size={15} /> Face manipulation
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={scanFocus === "ai_video"}
+                  className={`scan-mode-tab ${scanFocus === "ai_video" ? "active" : ""}`}
+                  onClick={() => {
+                    if (model !== "AI Video Detector") setLastFaceModel(model);
+                    setScanFocus("ai_video");
+                    setModel("AI Video Detector");
+                  }}
+                >
+                  <Sparkles size={15} /> AI-generated video
+                </button>
+              </div>
+
+              {scanFocus === "ai_video" ? (
+                <div className="control-row">
+                  <div className="control-copy">
+                    <strong>AI video detector</strong>
+                    <span>Full-frame CommunityForensics ViT (works with or without faces; checks scenes, textures, and synthesis artifacts)</span>
+                  </div>
+                  <select className="select-control" value="AI Video Detector" disabled aria-label="AI video model">
+                    <option value="AI Video Detector">CommunityForensics ViT (Ready)</option>
+                  </select>
                 </div>
-                <select className="select-control" value={model} onChange={(e) => setModel(e.target.value)}>
-                  {models.map((item) => {
-                    const serverOnly = processingMode === "browser" && item !== "EfficientNet-B0" && item !== "Compare all three";
-                    return (
-                      <option key={item} value={item} disabled={serverOnly}>
-                        {serverOnly ? `${item} (Server only)` : item === "EfficientNet-B0" && processingMode === "browser" ? "EfficientNet-B0 (Ready)" : item}
-                      </option>
-                    );
-                  })}
-                </select>
-              </label>
+              ) : (
+                <label className="control-row">
+                  <div className="control-copy">
+                    <strong>Detection model</strong>
+                    <span>
+                      {processingMode === "browser"
+                        ? "EfficientNet-B0 runs locally on your device"
+                        : "Compare all three detectors or run a single model"}
+                    </span>
+                  </div>
+                  <select
+                    className="select-control"
+                    value={model}
+                    onChange={(e) => {
+                      setModel(e.target.value);
+                      setLastFaceModel(e.target.value);
+                    }}
+                  >
+                    {models.map((item) => {
+                      const serverOnly = processingMode === "browser" && item !== "EfficientNet-B0" && item !== "Compare all three";
+                      return (
+                        <option key={item} value={item} disabled={serverOnly}>
+                          {serverOnly ? `${item} (Server only)` : item === "EfficientNet-B0" && processingMode === "browser" ? "EfficientNet-B0 (Ready)" : item}
+                        </option>
+                      );
+                    })}
+                  </select>
+                </label>
+              )}
 
               <label className={`checkbox-row ${model === "Compare all three" ? "disabled" : ""}`}>
                 <input
@@ -614,8 +696,9 @@ export default function Home() {
                     onChange={(e) => {
                       const next = e.target.value as "browser" | "configured" | "local_only";
                       setProcessingMode(next);
-                      if (next === "browser" && model !== "EfficientNet-B0" && model !== "Compare all three") {
+                      if (next === "browser" && scanFocus === "face_deepfake" && model !== "EfficientNet-B0" && model !== "Compare all three") {
                         setModel("EfficientNet-B0");
+                        setLastFaceModel("EfficientNet-B0");
                       }
                       if (next === "configured" && health?.directUploadUrl) {
                         fetch(`${health.directUploadUrl}/health`).catch(() => {});
@@ -768,10 +851,18 @@ export default function Home() {
                   <div className="activation-box">
                     <img
                       src={activeEvidence?.activation || result.heatmap}
-                      alt="Grad-CAM facial activation overlay for selected frame"
+                      alt={
+                        activeEvidence?.score_kind === "ai_frame_score" || isAiResult
+                          ? "Sampled full frame inspected by AI-generated video detector"
+                          : "Grad-CAM facial activation overlay for selected frame"
+                      }
                     />
                     <div className="activation-bar">
-                      <span>Grad-CAM facial activation</span>
+                      <span>
+                        {activeEvidence?.score_kind === "ai_frame_score" || isAiResult
+                          ? "Full-frame input (AI video detector)"
+                          : "Grad-CAM facial activation"}
+                      </span>
                       <span>{activeEvidence ? formatTimestamp(activeEvidence.timestamp) : "Representative frame"}</span>
                     </div>
                   </div>
@@ -806,7 +897,13 @@ export default function Home() {
 
                     <div className="axis-row">
                       <span>{formatTimestamp(result.evidence[0].timestamp)}</span>
-                      <span>{result.evidence[0]?.score_kind === "temporal_influence" ? "Temporal influence" : "Manipulation score"}</span>
+                      <span>
+                        {result.evidence[0]?.score_kind === "temporal_influence"
+                          ? "Temporal influence"
+                          : result.evidence[0]?.score_kind === "ai_frame_score"
+                            ? "AI generation score"
+                            : "Manipulation score"}
+                      </span>
                       <span>{formatTimestamp(result.evidence[result.evidence.length - 1].timestamp)}</span>
                     </div>
 
@@ -822,14 +919,26 @@ export default function Home() {
                           }}
                         >
                           <time>{formatTimestamp(item.timestamp)}</time>
-                          <small>{(item.score * 100).toFixed(0)}% fake</small>
+                          <small>{(item.score * 100).toFixed(0)}% {item.score_kind === "ai_frame_score" ? "AI" : "fake"}</small>
                         </button>
                       ))}
                     </div>
                   </section>
                 )}
 
-                {result.quality && <QualityChecks quality={result.quality} />}
+                {result.quality && (
+                  <QualityChecks
+                    quality={result.quality}
+                    isAiMode={isAiResult}
+                    provenanceNote={result.provenance_note}
+                    onSwitchToAiVideo={() => {
+                      if (model !== "AI Video Detector") setLastFaceModel(model);
+                      setScanFocus("ai_video");
+                      setModel("AI Video Detector");
+                      setError("");
+                    }}
+                  />
+                )}
                 {result.model_comparison && result.model_comparison.length > 0 && <ModelComparisonView models={result.model_comparison} />}
                 {result.robustness && <RobustnessLab robustness={result.robustness} />}
 
@@ -871,7 +980,11 @@ export default function Home() {
               </div>
               <div className="model-tile">
                 <div className="model-tile-head"><Gauge size={16} /><strong>Combined check</strong></div>
-                <small>Runs all three models side by side so disagreements stand out instead of hiding behind one score.</small>
+                <small>Runs all three face models side by side so disagreements stand out instead of hiding behind one score.</small>
+              </div>
+              <div className="model-tile">
+                <div className="model-tile-head"><Sparkles size={16} /><strong>CommunityForensics ViT</strong></div>
+                <small>Full-frame AI-generated video detector trained across 4,803 generative models (works with or without faces).</small>
               </div>
             </div>
           </div>

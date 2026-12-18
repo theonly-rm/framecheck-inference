@@ -6,6 +6,7 @@ import ctypes
 import gc
 import json
 import os
+import re
 from pathlib import Path
 
 import cv2
@@ -27,13 +28,37 @@ LABELS = {
     "efficientnet_b0": "EfficientNet-B0",
     "resnet50": "ResNet-50",
     "3d_cnn": "3D CNN",
+    "ai_video_vit": "CommunityForensics ViT",
 }
 
 ARCHITECTURES = {
     "EfficientNet-B0": "efficientnet_b0",
     "ResNet-50": "resnet50",
     "3D CNN": "3d_cnn",
+    "AI Video Detector": "ai_video_vit",
+    "CommunityForensics ViT": "ai_video_vit",
 }
+
+AI_PROVENANCE_MARKERS = (
+    (re.compile(r"\bc2pa\b"), "C2PA Content Credentials box detected"),
+    (re.compile(r"jumbc2pa"), "JUMBF C2PA provenance container detected"),
+    (re.compile(r"\b(?:openai\s+)?sora\b"), "Sora metadata reference found"),
+    (re.compile(r"\bopenai\b"), "OpenAI metadata tag found"),
+    (re.compile(r"\brunway(?:ml|\s+gen[- ]?\d)?\b"), "Runway metadata tag found"),
+    (re.compile(r"\bkling(?:\s*ai|ai\.com)?\b"), "Kling metadata tag found"),
+    (re.compile(r"\bluma(?:\s*labs|\s*dream\s*machine)\b"), "Luma Dream Machine metadata tag found"),
+    (re.compile(r"\bpika\.art\b"), "Pika metadata tag found"),
+    (re.compile(r"\bhailuo\b"), "Hailuo metadata tag found"),
+    (re.compile(r"\bminimax\b"), "MiniMax metadata tag found"),
+    (re.compile(r"\b(?:google\s+)?veo[- ]?[23]?\b"), "Veo metadata tag found"),
+    (re.compile(r"\bgoogle deepmind\b"), "Google DeepMind metadata tag found"),
+    (re.compile(r"\bsynthid\b"), "SynthID metadata reference found"),
+    (re.compile(r"\bcomfyui\b"), "ComfyUI metadata tag found"),
+    (re.compile(r"\bstable diffusion\b"), "Stable Diffusion metadata tag found"),
+    (re.compile(r"\bmidjourney\b"), "Midjourney metadata tag found"),
+    (re.compile(r"\bmade with ai\b"), "AI generation metadata flag found"),
+    (re.compile(r"trainedalgorithmicmedia"), "IPTC TrainedAlgorithmicMedia tag found"),
+)
 
 # Keep only one ONNX session resident in RAM so peak RSS stays well below 512 MB.
 _ACTIVE_SESSION: tuple[str, ort.InferenceSession] | None = None
@@ -52,7 +77,7 @@ def available_models(model_dir: Path | None = None) -> list[str]:
     root = model_dir or resolve_model_dir()
     return [
         arch
-        for arch in ("efficientnet_b0", "resnet50", "3d_cnn")
+        for arch in ("efficientnet_b0", "resnet50", "3d_cnn", "ai_video_vit")
         if (root / f"{arch}.onnx").is_file() and (root / f"{arch}.meta.json").is_file()
     ]
 
@@ -119,6 +144,64 @@ def _encode_overlay(frame_rgb: np.ndarray, cam_plane: np.ndarray) -> str | None:
     return "data:image/jpeg;base64," + base64.b64encode(encoded).decode() if ok else None
 
 
+def _encode_rgb_preview(frame_rgb: np.ndarray, quality: int = 76) -> str | None:
+    ok, encoded = cv2.imencode(".jpg", cv2.cvtColor(frame_rgb, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, quality])
+    return "data:image/jpeg;base64," + base64.b64encode(encoded).decode() if ok else None
+
+
+def _prepare_ai_video_crop(frame_bgr: np.ndarray, short_edge: int = 440, crop_size: int = 384) -> np.ndarray:
+    """Matches CLIP/ViT CommunityForensics preprocessing: resize shortest edge then center-crop."""
+    h, w = frame_bgr.shape[:2]
+    scale = float(short_edge) / float(max(1, min(h, w)))
+    nw, nh = max(crop_size, int(round(w * scale))), max(crop_size, int(round(h * scale)))
+    interp = cv2.INTER_CUBIC if scale >= 1.0 else cv2.INTER_AREA
+    resized = cv2.resize(cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB), (nw, nh), interpolation=interp)
+    top = max(0, (nh - crop_size) // 2)
+    left = max(0, (nw - crop_size) // 2)
+    cropped = resized[top : top + crop_size, left : left + crop_size]
+    if cropped.shape[:2] != (crop_size, crop_size):
+        cropped = cv2.resize(cropped, (crop_size, crop_size))
+    return cropped
+
+
+def _scan_container_provenance(path: str) -> str | None:
+    """Informational scan of container header/trailer bytes for C2PA or generator tags."""
+    try:
+        file_size = Path(path).stat().st_size
+        chunk = 262_144
+        with open(path, "rb") as fh:
+            head = fh.read(chunk)
+            tail = b""
+            if file_size > chunk:
+                fh.seek(max(0, file_size - chunk))
+                tail = fh.read(chunk)
+        text = (head + b"\n" + tail).decode("latin-1", errors="ignore").lower()
+        hits = [label for pattern, label in AI_PROVENANCE_MARKERS if pattern.search(text)]
+        if hits:
+            return "; ".join(dict.fromkeys(hits))
+    except OSError:
+        return None
+    return None
+
+
+def _run_ai_video_model(session: ort.InferenceSession, meta: dict, frames_rgb: list[np.ndarray], with_previews: bool) -> tuple[list[float], list[str | None]]:
+    input_name = session.get_inputs()[0].name
+    mean = meta.get("mean", [0.48145466, 0.4578275, 0.40821073])
+    std = meta.get("std", [0.26862954, 0.26130258, 0.27577711])
+    probs_all: list[float] = []
+    previews: list[str | None] = []
+    for start in range(0, len(frames_rgb), 2):
+        chunk = frames_rgb[start : start + 2]
+        batch = _normalize_image_batch(chunk, mean, std)
+        logits = session.run(None, {input_name: batch})[0]
+        flat = logits[:, 0] if logits.ndim > 1 else logits.reshape(-1)
+        probs = 1.0 / (1.0 + np.exp(-np.clip(flat, -40.0, 40.0)))
+        probs_all.extend(float(p) for p in probs)
+        if with_previews:
+            previews.extend(_encode_rgb_preview(frame) for frame in chunk)
+    return probs_all, previews
+
+
 def _run_image_model(session: ort.InferenceSession, meta: dict, frames_rgb: list[np.ndarray], with_cam: bool) -> tuple[list[float], list[str | None]]:
     input_name = session.get_inputs()[0].name
     mean = meta.get("mean", [0.485, 0.456, 0.406])
@@ -171,8 +254,13 @@ def _run_temporal_model(session: ort.InferenceSession, meta: dict, frames_rgb: l
 def _robustness_sweep(arch: str, model_dir: Path, frames_rgb: list[np.ndarray], threshold: float, baseline: float) -> dict:
     session = _get_session(arch, model_dir)
     meta = _load_meta(arch, model_dir)
+    positive_label = "AI-generated" if arch == "ai_video_vit" else "Manipulated"
+    negative_label = "Likely real" if arch == "ai_video_vit" else "Likely authentic"
 
     def score_frames(altered: list[np.ndarray]) -> float:
+        if arch == "ai_video_vit":
+            probs, _ = _run_ai_video_model(session, meta, altered, with_previews=False)
+            return float(np.mean(probs))
         if arch == "3d_cnn":
             prob, _ = _run_temporal_model(session, meta, altered, with_cam=False)
             return prob
@@ -187,19 +275,21 @@ def _robustness_sweep(arch: str, model_dir: Path, frames_rgb: list[np.ndarray], 
             "name": name,
             "score": score,
             "delta": score - baseline,
-            "label": "Manipulated" if score >= threshold else "Likely authentic",
+            "label": positive_label if score >= threshold else negative_label,
             "decision_changed": (score >= threshold) != (baseline >= threshold),
             "threshold": threshold,
         })
 
+    frame_size = frames_rgb[0].shape[0] if frames_rgb else 224
+    half_size = max(56, frame_size // 2)
     add("JPEG quality 40", [cv2.imdecode(cv2.imencode(".jpg", f, [cv2.IMWRITE_JPEG_QUALITY, 40])[1], cv2.IMREAD_COLOR)[:, :, ::-1] for f in frames_rgb])
-    add("Half-size then upscaled", [cv2.resize(cv2.resize(f, (112, 112)), (224, 224)) for f in frames_rgb])
+    add("Half-size then upscaled", [cv2.resize(cv2.resize(f, (half_size, half_size)), (frame_size, frame_size)) for f in frames_rgb])
     add("Gaussian blur", [cv2.GaussianBlur(f, (7, 7), 2) for f in frames_rgb])
     add("Sparse 8-frame sampling", [frames_rgb[int(i)] for i in np.linspace(0, len(frames_rgb) - 1, min(8, len(frames_rgb))).astype(int)])
     return {"model": LABELS[arch], "baseline_score": baseline, "results": results}
 
 
-def _quality_report(path: str, count: int, fps: float, frames: list[np.ndarray], frame_shapes: list[tuple[int, int]], detected_faces: int, blur_scores: list[float], scores: list[float], thresholds: list[float], robustness: dict | None) -> dict:
+def _quality_report(path: str, count: int, fps: float, frames: list[np.ndarray], frame_shapes: list[tuple[int, int]], detected_faces: int, blur_scores: list[float], scores: list[float], thresholds: list[float], robustness: dict | None, ai_mode: bool = False) -> dict:
     duration = count / fps if fps > 0 else 0.0
     size = Path(path).stat().st_size
     width, height = frame_shapes[0] if frame_shapes else (0, 0)
@@ -225,10 +315,11 @@ def _quality_report(path: str, count: int, fps: float, frames: list[np.ndarray],
         check("compression", "warning", "Possible heavy compression", f"Estimated bitrate is {bitrate_kbps:.0f} kb/s; this is a rough quality proxy.")
 
     needed = max(3, min(5, int(np.ceil(len(frames) * 0.35))))
-    if detected_faces < needed:
-        check("few_faces", "severe", "Too few usable faces", f"Face detector found {detected_faces} usable faces in {len(frames)} sampled frames; at least {needed} are recommended.")
-    elif detected_faces < len(frames) * 0.65:
-        check("face_coverage", "warning", "Limited face coverage", f"Usable faces were found in {detected_faces} of {len(frames)} sampled frames; center crops filled the remaining samples.")
+    if not ai_mode:
+        if detected_faces < needed:
+            check("few_faces", "severe", "Too few usable faces", f"Face detector found {detected_faces} usable faces in {len(frames)} sampled frames; at least {needed} are recommended.")
+        elif detected_faces < len(frames) * 0.65:
+            check("face_coverage", "warning", "Limited face coverage", f"Usable faces were found in {detected_faces} of {len(frames)} sampled frames; center crops filled the remaining samples.")
 
     median_blur = float(np.median(blur_scores)) if blur_scores else 0.0
     if blur_scores and median_blur < 8:
@@ -278,12 +369,24 @@ def _quality_report(path: str, count: int, fps: float, frames: list[np.ndarray],
 
 def analyze_video_onnx(path: str, choice: str, robustness: bool = False) -> dict:
     model_dir = resolve_model_dir()
+    compare_all = choice in ("Ensemble", "Compare all three")
+    if not compare_all and choice not in ARCHITECTURES:
+        raise ValueError(f"Unsupported model selection: {choice}")
+    ai_mode = ARCHITECTURES.get(choice) == "ai_video_vit"
+    keys = ["efficientnet_b0", "resnet50", "3d_cnn"] if compare_all else [ARCHITECTURES[choice]]
+    if robustness and compare_all:
+        raise ValueError("Run the robustness lab with one selected model at a time.")
+
     cap = cv2.VideoCapture(str(path))
     count = max(1, int(cap.get(cv2.CAP_PROP_FRAME_COUNT)))
     fps = float(cap.get(cv2.CAP_PROP_FPS) or 0)
     indexes = np.linspace(0, count - 1, min(count, 16)).astype(int)
 
-    face_detector = make_face_detector()
+    ai_meta = _load_meta("ai_video_vit", model_dir) if ai_mode and (model_dir / "ai_video_vit.meta.json").is_file() else {}
+    short_edge = int(ai_meta.get("resize_short_edge", 440))
+    ai_crop_size = int(ai_meta.get("input_size", 384))
+
+    face_detector = None if ai_mode else make_face_detector()
     frames: list[np.ndarray] = []
     frame_numbers: list[int] = []
     timestamps: list[float] = []
@@ -297,30 +400,28 @@ def analyze_video_onnx(path: str, choice: str, robustness: bool = False) -> dict
         if not ok:
             continue
         frame_shapes.append((frame.shape[1], frame.shape[0]))
-        aligned = aligned_face_crop(frame, face_detector, size=224, margin=0.12)
-        if aligned is not None:
-            detected_faces += 1
-            crop, _confidence = aligned
-            blur_scores.append(float(cv2.Laplacian(cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY), cv2.CV_64F).var()))
+        if ai_mode:
+            rgb_crop = _prepare_ai_video_crop(frame, short_edge=short_edge, crop_size=ai_crop_size)
+            blur_scores.append(float(cv2.Laplacian(cv2.cvtColor(rgb_crop, cv2.COLOR_RGB2GRAY), cv2.CV_64F).var()))
+            frames.append(rgb_crop)
         else:
-            h, w = frame.shape[:2]
-            side = min(h, w)
-            x, y = (w - side) // 2, (h - side) // 2
-            crop = cv2.resize(frame[y : y + side, x : x + side], (224, 224))
-        frames.append(cv2.cvtColor(crop, cv2.COLOR_BGR2RGB))
+            aligned = aligned_face_crop(frame, face_detector, size=224, margin=0.12)
+            if aligned is not None:
+                detected_faces += 1
+                crop, _confidence = aligned
+                blur_scores.append(float(cv2.Laplacian(cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY), cv2.CV_64F).var()))
+            else:
+                h, w = frame.shape[:2]
+                side = min(h, w)
+                x, y = (w - side) // 2, (h - side) // 2
+                crop = cv2.resize(frame[y : y + side, x : x + side], (224, 224))
+            frames.append(cv2.cvtColor(crop, cv2.COLOR_BGR2RGB))
         frame_numbers.append(int(idx))
         timestamps.append(float(idx / fps) if fps > 0 else 0.0)
     cap.release()
 
     if not frames:
         raise ValueError("No decodable video frames were found.")
-
-    compare_all = choice in ("Ensemble", "Compare all three")
-    if not compare_all and choice not in ARCHITECTURES:
-        raise ValueError(f"Unsupported model selection: {choice}")
-    keys = list(ARCHITECTURES.values()) if compare_all else [ARCHITECTURES[choice]]
-    if robustness and compare_all:
-        raise ValueError("Run the robustness lab with one selected model at a time.")
 
     installed = set(available_models(model_dir))
     scores: list[float] = []
@@ -342,7 +443,23 @@ def analyze_video_onnx(path: str, choice: str, robustness: bool = False) -> dict
         thresholds.append(threshold_val)
         frame_probabilities: list[float] | None = None
 
-        if key == "3d_cnn":
+        if key == "ai_video_vit":
+            frame_probabilities, previews = _run_ai_video_model(session, meta, frames, with_previews=True)
+            prob = float(np.mean(frame_probabilities))
+            image_frame_scores.append(frame_probabilities)
+            evidence = [
+                {
+                    "frame_number": frame_numbers[ix],
+                    "timestamp": timestamps[ix],
+                    "score": float(score),
+                    "activation": preview,
+                    "score_kind": "ai_frame_score",
+                }
+                for ix, (score, preview) in enumerate(zip(frame_probabilities, previews))
+            ]
+            ix = int(np.argmin(np.abs(np.asarray(frame_probabilities) - prob)))
+            cam_data = evidence[ix]["activation"]
+        elif key == "3d_cnn":
             prob, temporal_steps = _run_temporal_model(session, meta, frames, with_cam=True)
             for sampled_idx, influence, activation in temporal_steps:
                 temporal_evidence.append({
@@ -374,44 +491,50 @@ def analyze_video_onnx(path: str, choice: str, robustness: bool = False) -> dict
             cam_data = this_evidence[ix]["activation"]
 
         scores.append(prob)
-        ref = BASELINE_REFERENCES[key]
+        ref = BASELINE_REFERENCES.get(key, {})
         model_comparison.append({
             "name": LABELS[key],
             "score": float(prob),
             "threshold": threshold_val,
-            "label": "Manipulated" if prob >= threshold_val else "Likely authentic",
+            "label": ("AI-generated" if prob >= threshold_val else "Likely real") if key == "ai_video_vit" else ("Manipulated" if prob >= threshold_val else "Likely authentic"),
             "scope": "clip" if key == "3d_cnn" else "frames",
             "frame_scores": frame_probabilities,
-            "baseline_accuracy": meta.get("baseline_accuracy", ref["accuracy"]),
-            "baseline_auc": meta.get("baseline_auc", ref["auc"]),
-            "baseline_run": meta.get("baseline_run", ref["run"]),
+            "baseline_accuracy": meta.get("baseline_accuracy", ref.get("accuracy")),
+            "baseline_auc": meta.get("baseline_auc", ref.get("auc")),
+            "baseline_run": meta.get("baseline_run", ref.get("run")),
         })
 
     if not scores:
-        raise RuntimeError(f"No ONNX models found in {model_dir}. Place at least efficientnet_b0.onnx and efficientnet_b0.meta.json there.")
+        raise RuntimeError(f"Requested ONNX model not found in {model_dir}.")
 
     confidence = float(np.mean(scores))
     threshold = float(np.mean(thresholds))
     ensemble_file = model_dir / "ensemble-threshold.json"
     if compare_all and len(used) == len(keys) and ensemble_file.is_file():
         threshold = float(json.loads(ensemble_file.read_text()).get("threshold", threshold))
-    raw_label = "Manipulated" if confidence >= threshold else "Likely authentic"
+    if ai_mode:
+        raw_label = "AI-generated" if confidence >= threshold else "Likely real"
+    else:
+        raw_label = "Manipulated" if confidence >= threshold else "Likely authentic"
 
     if image_frame_scores:
         combined = np.mean(np.asarray(image_frame_scores), axis=0).tolist()
         for item, score in zip(evidence, combined):
-            if item.get("score_kind") == "frame_score":
+            if item.get("score_kind") in ("frame_score", "ai_frame_score"):
                 item["score"] = float(score)
     elif temporal_evidence:
         evidence = temporal_evidence
         cam_data = evidence[len(evidence) // 2]["activation"]
 
     robustness_report = _robustness_sweep(used[0], model_dir, frames, float(thresholds[0]), float(scores[0])) if robustness else None
-    quality = _quality_report(path, count, fps, frames, frame_shapes, detected_faces, blur_scores, scores, thresholds, robustness_report)
+    quality = _quality_report(path, count, fps, frames, frame_shapes, detected_faces, blur_scores, scores, thresholds, robustness_report, ai_mode=ai_mode)
     inconclusive = bool(quality["inconclusive_reasons"])
     label = "Inconclusive" if inconclusive else raw_label
 
-    warning = "Face detection missed some sampled frames; center crops were used." if detected_faces < len(frames) else None
+    provenance_note = _scan_container_provenance(path) if ai_mode else None
+    warning = None
+    if not ai_mode and detected_faces < len(frames):
+        warning = "Face detection missed some sampled frames; center crops were used."
     if compare_all and len(used) != len(keys):
         missing = [name for name, key in ARCHITECTURES.items() if key in keys and key not in used]
         note = f"Only {', '.join(used)} loaded on this server (missing: {', '.join(missing)})."
@@ -421,7 +544,7 @@ def analyze_video_onnx(path: str, choice: str, robustness: bool = False) -> dict
 
     selected_index = (
         int(np.argmin(np.abs(np.asarray([item["score"] for item in evidence]) - float(np.mean([item["score"] for item in evidence])))))
-        if evidence and evidence[0]["score_kind"] == "frame_score"
+        if evidence and evidence[0]["score_kind"] in ("frame_score", "ai_frame_score")
         else max(0, len(evidence) // 2)
     )
 
@@ -440,5 +563,6 @@ def analyze_video_onnx(path: str, choice: str, robustness: bool = False) -> dict
         "model_comparison": model_comparison if compare_all else None,
         "quality": quality,
         "robustness": robustness_report,
+        "provenance_note": provenance_note,
         "warning": warning,
     }

@@ -1,0 +1,11 @@
+{
+  "architecture": "ai_video_vit",
+  "name": "CommunityForensics ViT",
+  "scope": "ai_video",
+  "input_size": 384,
+  "resize_short_edge": 440,
+  "mean": [0.48145466, 0.4578275, 0.40821073],
+  "std": [0.26862954, 0.26130258, 0.27577711],
+  "threshold": 0.5,
+  "baseline_run": "CVPR 2025 Community Forensics (4,803 generative models)"
+}

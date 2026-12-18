@@ -32,7 +32,7 @@ export type BrowserAnalysisResult = {
     timestamp: number;
     score: number;
     activation?: string | null;
-    score_kind: "frame_score";
+    score_kind: "frame_score" | "ai_frame_score";
   }[];
   selected_evidence_index: number;
   model_comparison:
@@ -78,6 +78,7 @@ export type BrowserAnalysisResult = {
       threshold: number;
     }[];
   } | null;
+  provenance_note?: string | null;
   warning?: string;
 };
 
@@ -116,10 +117,26 @@ const ORT_CDN_BASE = `https://cdn.jsdelivr.net/npm/onnxruntime-web@${ORT_VERSION
 const EFFICIENTNET_URL = "/models/efficientnet_b0.onnx";
 const EFFICIENTNET_META_URL = "/models/efficientnet_b0.meta.json";
 const YUNET_URL = "/models/face_detection_yunet_2023mar.onnx";
+const AI_VIDEO_LOCAL_URL = "/models/ai_video_vit.onnx";
+const AI_VIDEO_META_URL = "/models/ai_video_vit.meta.json";
+const AI_VIDEO_HF_URL =
+  "https://huggingface.co/buildborderless/CommunityForensics-DeepfakeDet-ViT/resolve/main/onnx/model_int8.onnx";
+
+const DEFAULT_AI_VIDEO_META: BrowserModelMeta = {
+  architecture: "ai_video_vit",
+  name: "CommunityForensics ViT",
+  input_size: 384,
+  mean: [0.48145466, 0.4578275, 0.40821073],
+  std: [0.26862954, 0.26130258, 0.27577711],
+  threshold: 0.5,
+  cam_weights: [],
+  baseline_run: "CVPR 2025 Community Forensics (4,803 generative models)",
+};
 
 let ortPromise: Promise<OrtGlobal> | null = null;
 let yunetPromise: Promise<OrtSession> | null = null;
 let classifierPromise: Promise<OrtSession> | null = null;
+let aiVideoSessionPromise: Promise<OrtSession> | null = null;
 let cachedStatus: BrowserModelStatus | null = null;
 
 function yieldToBrowser(): Promise<void> {
@@ -212,6 +229,32 @@ async function getSessions(ort: OrtGlobal): Promise<{ yunet: OrtSession; classif
   }
   const [yunet, classifier] = await Promise.all([yunetPromise, classifierPromise]);
   return { yunet, classifier };
+}
+
+async function getAiVideoMeta(): Promise<BrowserModelMeta & { resize_short_edge?: number }> {
+  try {
+    const resp = await fetch(AI_VIDEO_META_URL, { cache: "no-store" });
+    if (resp.ok) {
+      return (await resp.json()) as BrowserModelMeta & { resize_short_edge?: number };
+    }
+  } catch {
+    // Fall back to embedded CommunityForensics ViT metadata.
+  }
+  return { ...DEFAULT_AI_VIDEO_META, resize_short_edge: 440 };
+}
+
+async function getAiVideoSession(ort: OrtGlobal): Promise<OrtSession> {
+  if (!aiVideoSessionPromise) {
+    aiVideoSessionPromise = (async () => {
+      const localOk = await assetExists(AI_VIDEO_LOCAL_URL);
+      const url = localOk ? AI_VIDEO_LOCAL_URL : AI_VIDEO_HF_URL;
+      return ort.InferenceSession.create(url, { executionProviders: ["wasm"] });
+    })().catch((err) => {
+      aiVideoSessionPromise = null;
+      throw err;
+    });
+  }
+  return aiVideoSessionPromise;
 }
 
 type FaceDetection = {
@@ -569,6 +612,87 @@ async function scoreCrop(
   return { prob, activation };
 }
 
+const AI_PROVENANCE_PATTERNS: [RegExp, string][] = [
+  [/\bc2pa\b/, "C2PA Content Credentials box detected"],
+  [/jumbc2pa/, "JUMBF C2PA provenance container detected"],
+  [/\b(?:openai\s+)?sora\b/, "Sora metadata reference found"],
+  [/\bopenai\b/, "OpenAI metadata tag found"],
+  [/\brunway(?:ml|\s+gen[- ]?\d)?\b/, "Runway metadata tag found"],
+  [/\bkling(?:\s*ai|ai\.com)?\b/, "Kling metadata tag found"],
+  [/\bluma(?:\s*labs|\s*dream\s*machine)\b/, "Luma Dream Machine metadata tag found"],
+  [/\bpika\.art\b/, "Pika metadata tag found"],
+  [/\bhailuo\b/, "Hailuo metadata tag found"],
+  [/\bminimax\b/, "MiniMax metadata tag found"],
+  [/\b(?:google\s+)?veo[- ]?[23]?\b/, "Veo metadata tag found"],
+  [/\bgoogle deepmind\b/, "Google DeepMind metadata tag found"],
+  [/\bsynthid\b/, "SynthID metadata reference found"],
+  [/\bcomfyui\b/, "ComfyUI metadata tag found"],
+  [/\bstable diffusion\b/, "Stable Diffusion metadata tag found"],
+  [/\bmidjourney\b/, "Midjourney metadata tag found"],
+  [/\bmade with ai\b/, "AI generation metadata flag found"],
+  [/trainedalgorithmicmedia/, "IPTC TrainedAlgorithmicMedia tag found"],
+];
+
+async function scanBrowserContainerProvenance(file: File): Promise<string | null> {
+  try {
+    const chunk = 262_144;
+    const headBuf = await file.slice(0, chunk).arrayBuffer();
+    const tailBuf = file.size > chunk ? await file.slice(Math.max(0, file.size - chunk), file.size).arrayBuffer() : new ArrayBuffer(0);
+    const decoder = new TextDecoder("latin1");
+    const combined = `${decoder.decode(headBuf)}\n${decoder.decode(tailBuf)}`.toLowerCase();
+    const hits = new Set<string>();
+    for (const [pattern, label] of AI_PROVENANCE_PATTERNS) {
+      if (pattern.test(combined)) hits.add(label);
+    }
+    return hits.size > 0 ? Array.from(hits).join("; ") : null;
+  } catch {
+    return null;
+  }
+}
+
+function prepareAiVideoCrop(frameCanvas: HTMLCanvasElement, shortEdge = 440, cropSize = 384): HTMLCanvasElement {
+  const w = frameCanvas.width;
+  const h = frameCanvas.height;
+  const scale = shortEdge / Math.max(1, Math.min(w, h));
+  const nw = Math.max(cropSize, Math.round(w * scale));
+  const nh = Math.max(cropSize, Math.round(h * scale));
+  const scaled = makeCanvas(nw, nh);
+  const sCtx = scaled.getContext("2d", { willReadFrequently: true });
+  const cropped = makeCanvas(cropSize, cropSize);
+  const cCtx = cropped.getContext("2d", { willReadFrequently: true });
+  if (!sCtx || !cCtx) return cropped;
+  sCtx.imageSmoothingEnabled = true;
+  sCtx.imageSmoothingQuality = "high";
+  sCtx.drawImage(frameCanvas, 0, 0, nw, nh);
+  const left = Math.max(0, Math.floor((nw - cropSize) / 2));
+  const top = Math.max(0, Math.floor((nh - cropSize) / 2));
+  cCtx.drawImage(scaled, left, top, cropSize, cropSize, 0, 0, cropSize, cropSize);
+  return cropped;
+}
+
+async function scoreAiVideoCrop(
+  cropCanvas: HTMLCanvasElement,
+  session: OrtSession,
+  ort: OrtGlobal,
+  meta: BrowserModelMeta,
+  withPreview: boolean
+): Promise<{ prob: number; activation: string | null }> {
+  const ctx = cropCanvas.getContext("2d", { willReadFrequently: true });
+  if (!ctx) throw new Error("Canvas 2D context unavailable.");
+  const size = meta.input_size || 384;
+  const img = ctx.getImageData(0, 0, size, size);
+  const inputData = imageDataToTensorData(img, meta.mean, meta.std);
+  const inputName = session.inputNames[0];
+  const outputs = await session.run({
+    [inputName]: new ort.Tensor("float32", inputData, [1, 3, size, size]),
+  });
+  const logitsTensor = outputs.logits ?? outputs[session.outputNames[0]];
+  const logit = Math.max(-40, Math.min(40, logitsTensor.data[0]));
+  const prob = 1 / (1 + Math.exp(-logit));
+  const activation = withPreview ? cropCanvas.toDataURL("image/jpeg", 0.78) : null;
+  return { prob, activation };
+}
+
 async function reencodeJpegCanvas(source: HTMLCanvasElement, quality: number): Promise<HTMLCanvasElement> {
   const dataUrl = source.toDataURL("image/jpeg", quality);
   return new Promise((resolve, reject) => {
@@ -655,7 +779,8 @@ function buildQualitySummary(
   blurScores: number[],
   score: number,
   threshold: number,
-  robustness: BrowserAnalysisResult["robustness"]
+  robustness: BrowserAnalysisResult["robustness"],
+  aiMode = false
 ): BrowserAnalysisResult["quality"] {
   const bitrateKbps = duration > 0 ? (fileSizeBytes * 8) / 1000 / duration : 0;
   const checks: BrowserAnalysisResult["quality"]["checks"] = [];
@@ -683,10 +808,12 @@ function buildQualitySummary(
   }
 
   const needed = Math.max(3, Math.min(5, Math.ceil(sampledFrames * 0.35)));
-  if (detectedFaces < needed) {
-    addCheck("few_faces", "severe", "Too few usable faces", `YuNet detected ${detectedFaces} usable faces in ${sampledFrames} sampled frames; at least ${needed} are recommended.`);
-  } else if (detectedFaces < sampledFrames * 0.65) {
-    addCheck("face_coverage", "warning", "Limited face coverage", `Usable faces were found in ${detectedFaces} of ${sampledFrames} sampled frames; center crops filled the rest.`);
+  if (!aiMode) {
+    if (detectedFaces < needed) {
+      addCheck("few_faces", "severe", "Too few usable faces", `YuNet detected ${detectedFaces} usable faces in ${sampledFrames} sampled frames; at least ${needed} are recommended.`);
+    } else if (detectedFaces < sampledFrames * 0.65) {
+      addCheck("face_coverage", "warning", "Limited face coverage", `Usable faces were found in ${detectedFaces} of ${sampledFrames} sampled frames; center crops filled the rest.`);
+    }
   }
 
   if (blurScores.length > 0) {
@@ -743,6 +870,164 @@ export async function analyzeVideoInBrowser(
   }
 ): Promise<BrowserAnalysisResult> {
   const notify = options.onProgress ?? (() => {});
+  const isAiMode =
+    options.modelChoice === "AI Video Detector" ||
+    options.modelChoice === "CommunityForensics ViT";
+
+  if (isAiMode) {
+    notify("Loading AI Video Detector into browser…");
+    const ort = await loadOrt();
+    const [aiMeta, aiSession, provenanceNote] = await Promise.all([
+      getAiVideoMeta(),
+      getAiVideoSession(ort),
+      scanBrowserContainerProvenance(file),
+    ]);
+
+    const objectUrl = URL.createObjectURL(file);
+    const crops: HTMLCanvasElement[] = [];
+    const evidence: BrowserAnalysisResult["evidence"] = [];
+    const scores: number[] = [];
+    const blurScores: number[] = [];
+    let duration = 0;
+    let width = 0;
+    let height = 0;
+
+    try {
+      notify("Reading full video frames…");
+      const video = await loadVideoElement(objectUrl);
+      duration = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 1;
+      width = video.videoWidth || 384;
+      height = video.videoHeight || 384;
+
+      const sampleCount = 12;
+      const frameCanvas = makeCanvas(width, height);
+      const frameCtx = frameCanvas.getContext("2d", { willReadFrequently: true });
+      if (!frameCtx) throw new Error("Canvas 2D context unavailable.");
+
+      const startT = Math.min(0.08, duration * 0.03);
+      const endT = Math.max(startT, duration * 0.96);
+
+      for (let i = 0; i < sampleCount; i += 1) {
+        notify(`Scanning scene frame ${i + 1} of ${sampleCount}…`);
+        const t = sampleCount === 1 ? startT : startT + ((endT - startT) * i) / (sampleCount - 1);
+        await seekVideo(video, t);
+        frameCtx.drawImage(video, 0, 0, width, height);
+
+        const crop = prepareAiVideoCrop(frameCanvas, aiMeta.resize_short_edge ?? 440, aiMeta.input_size || 384);
+        blurScores.push(laplacianVariance(crop));
+
+        const { prob, activation } = await scoreAiVideoCrop(crop, aiSession, ort, aiMeta, true);
+        crops.push(crop);
+        scores.push(prob);
+        evidence.push({
+          frame_number: Math.max(1, Math.round(t * 30)),
+          timestamp: Number(t.toFixed(2)),
+          score: prob,
+          activation,
+          score_kind: "ai_frame_score",
+        });
+        await yieldToBrowser();
+      }
+    } finally {
+      URL.revokeObjectURL(objectUrl);
+    }
+
+    if (scores.length === 0) {
+      throw new Error("No decodable frames were found in this video.");
+    }
+
+    const meanScore = scores.reduce((acc, v) => acc + v, 0) / scores.length;
+    const threshold = aiMeta.threshold ?? 0.5;
+    const rawLabel = meanScore >= threshold ? "AI-generated" : "Likely real";
+
+    let robustness: BrowserAnalysisResult["robustness"] = null;
+    if (options.robustness) {
+      const scoreVariant = async (variantCrops: HTMLCanvasElement[]) => {
+        const vals: number[] = [];
+        for (const crop of variantCrops) {
+          const res = await scoreAiVideoCrop(crop, aiSession, ort, aiMeta, false);
+          vals.push(res.prob);
+        }
+        return vals.reduce((a, b) => a + b, 0) / vals.length;
+      };
+
+      const results: NonNullable<BrowserAnalysisResult["robustness"]>["results"] = [];
+      const pushVariant = (name: string, score: number) => {
+        results.push({
+          name,
+          score,
+          delta: score - meanScore,
+          label: score >= threshold ? "AI-generated" : "Likely real",
+          decision_changed: (score >= threshold) !== (meanScore >= threshold),
+          threshold,
+        });
+      };
+
+      notify("Testing JPEG recompression stability…");
+      const jpegCrops = await Promise.all(crops.map((c) => reencodeJpegCanvas(c, 0.4)));
+      pushVariant("JPEG quality 40", await scoreVariant(jpegCrops));
+
+      notify("Testing downscale stability…");
+      pushVariant("Half-size then upscaled", await scoreVariant(crops.map((c) => resizeBounceCanvas(c, 192))));
+
+      notify("Testing Gaussian blur stability…");
+      pushVariant("Gaussian blur", await scoreVariant(crops.map((c) => blurCanvas(c, 1.6))));
+
+      const sparse = scores.filter((_, idx) => idx % 2 === 0);
+      pushVariant("Sparse frame sampling", sparse.reduce((a, b) => a + b, 0) / Math.max(1, sparse.length));
+
+      robustness = {
+        model: aiMeta.name,
+        baseline_score: meanScore,
+        results,
+      };
+    }
+
+    const quality = buildQualitySummary(
+      file.size,
+      duration,
+      width,
+      height,
+      scores.length,
+      0,
+      blurScores,
+      meanScore,
+      threshold,
+      robustness,
+      true
+    );
+    const inconclusive = quality.inconclusive_reasons.length > 0;
+    const label = inconclusive ? "Inconclusive" : rawLabel;
+
+    let selectedIndex = 0;
+    let minDiff = Infinity;
+    evidence.forEach((item, idx) => {
+      const diff = Math.abs(item.score - meanScore);
+      if (diff < minDiff) {
+        minDiff = diff;
+        selectedIndex = idx;
+      }
+    });
+
+    return {
+      label,
+      raw_label: rawLabel,
+      inconclusive,
+      confidence: meanScore >= 0.5 ? meanScore : 1 - meanScore,
+      fake_score: meanScore,
+      decision_threshold: threshold,
+      frames_analyzed: scores.length,
+      model: `${aiMeta.architecture} (in-browser)`,
+      heatmap: evidence[selectedIndex]?.activation ?? undefined,
+      evidence,
+      selected_evidence_index: selectedIndex,
+      model_comparison: null,
+      quality,
+      robustness,
+      provenance_note: provenanceNote,
+    };
+  }
+
   notify("Loading AI models into browser…");
 
   const status = await checkBrowserModelsReady();

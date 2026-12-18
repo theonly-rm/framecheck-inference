@@ -17,6 +17,7 @@ from deepfake_detector.onnx_inference import analyze_video_onnx, available_model
 MAX_UPLOAD_BYTES = 500 * 1024 * 1024
 YUNET_URL = "https://huggingface.co/opencv/face_detection_yunet/resolve/main/face_detection_yunet_2023mar.onnx"
 DEFAULT_HF_BASE = "https://huggingface.co/theonly-rm/framecheck-weights/resolve/main"
+AI_VIDEO_URL = "https://huggingface.co/buildborderless/CommunityForensics-DeepfakeDet-ViT/resolve/main/onnx/model_int8.onnx"
 
 app = FastAPI(title="Framecheck ONNX inference API", version="0.1.0")
 default_origins = "https://framecheck-deepfake.vercel.app,https://framecheck-deepfake-rm-8005.vercel.app,http://localhost:3000"
@@ -48,6 +49,7 @@ def _bootstrap_models() -> None:
             _download_if_missing(f"{base}/{arch}.onnx", model_dir / f"{arch}.onnx")
             _download_if_missing(f"{base}/{arch}.meta.json", model_dir / f"{arch}.meta.json")
         _download_if_missing(f"{base}/ensemble-threshold.json", model_dir / "ensemble-threshold.json")
+    _download_if_missing(AI_VIDEO_URL, model_dir / "ai_video_vit.onnx")
 
 
 @app.on_event("startup")
