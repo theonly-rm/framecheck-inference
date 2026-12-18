@@ -23,6 +23,10 @@ RUN if [ ! -f models/face_detection_yunet_2023mar.onnx ]; then \
  && if [ ! -f public/models/efficientnet_b0.onnx ]; then \
       curl -fsSL https://huggingface.co/theonly-rm/framecheck-weights/resolve/main/efficientnet_b0.onnx \
         -o public/models/efficientnet_b0.onnx; \
+    fi \
+ && if [ ! -f public/models/ai_video_vit.onnx ]; then \
+      curl -fsSL https://framecheck-deepfake.vercel.app/models/ai_video_vit.onnx \
+        -o public/models/ai_video_vit.onnx; \
     fi
 
 ENV PORT=10000 \

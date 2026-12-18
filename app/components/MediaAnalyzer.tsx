@@ -112,9 +112,9 @@ const DATASETS = [
   { name: "DFDC", summary: "In-the-wild clips with varied lighting and camera quality" },
 ];
 const AI_GENERATORS = [
-  { name: "AI Video Generators", summary: "Detects full-scene synthesis across Sora, Veo, Runway, Kling, Luma, Pika, and SVD" },
-  { name: "AI Image Generators", summary: "Detects synthetic photos from Midjourney, Flux, GPT Image, DALL-E, and Stable Diffusion" },
-  { name: "CommunityForensics", summary: "ViT-Small backbone trained on 2.7M samples across 4,803 generative models (CVPR 2025)" },
+  { name: "Held-out Test (399 items)", summary: "Framecheck AI ViT achieved 98.0% accuracy (0.9998 AUC) across real & AI videos and photos" },
+  { name: "Unseen Generators (136 clips)", summary: "81.6% accuracy / 0.939 AUC / 96.5% precision on Sora 2, Veo 3.1 & Veo 3.1 Fast held out from training" },
+  { name: "Training Sources", summary: "Custom-trained ViT-Small 384 on Pexels real clips, aslhlf/Gen_videos, and Parveshiiii/AI-vs-Real" },
 ];
 
 const SAMPLE_REPORT: Analysis = {
@@ -633,10 +633,10 @@ export function MediaAnalyzer({ mode }: { mode: AnalyzerMode }) {
                 <div className="control-row">
                   <div className="control-copy">
                     <strong>AI content detector</strong>
-                    <span>CommunityForensics ViT checks full frames, scenes, and textures across 4,803 generative models</span>
+                    <span>Custom-trained Framecheck AI ViT checks full frames, scenes, and textures without needing faces</span>
                   </div>
                   <select className="select-control" value="AI Video Detector" disabled aria-label="AI content model">
-                    <option value="AI Video Detector">CommunityForensics ViT (Ready)</option>
+                    <option value="AI Video Detector">Framecheck AI ViT (Ready)</option>
                   </select>
                 </div>
               ) : (
@@ -973,8 +973,8 @@ export function MediaAnalyzer({ mode }: { mode: AnalyzerMode }) {
               {isAiDetectorPage ? (
                 <>
                   <div className="model-tile">
-                    <div className="model-tile-head"><Sparkles size={16} /><strong>CommunityForensics ViT</strong></div>
-                    <small>Vision Transformer trained across 4,803 generators to separate synthetic scenes from real camera footage and photos.</small>
+                    <div className="model-tile-head"><Sparkles size={16} /><strong>Framecheck AI ViT</strong></div>
+                    <small>Custom-trained ViT-Small 384 separating AI-generated scenes and photos from real camera footage (98.0% test acc).</small>
                   </div>
                   <div className="model-tile">
                     <div className="model-tile-head"><FileVideo2 size={16} /><strong>Videos without faces</strong></div>

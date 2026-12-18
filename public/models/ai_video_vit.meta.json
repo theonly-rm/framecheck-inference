@@ -1,11 +1,1 @@
-{
-  "architecture": "ai_video_vit",
-  "name": "CommunityForensics ViT",
-  "scope": "ai_video",
-  "input_size": 384,
-  "resize_short_edge": 440,
-  "mean": [0.48145466, 0.4578275, 0.40821073],
-  "std": [0.26862954, 0.26130258, 0.27577711],
-  "threshold": 0.5,
-  "baseline_run": "CVPR 2025 Community Forensics (4,803 generative models)"
-}
+{"architecture": "ai_video_vit", "name": "Framecheck AI ViT", "scope": "ai_video", "input_size": 384, "mean": [0.5, 0.5, 0.5], "std": [0.5, 0.5, 0.5], "threshold": 0.8592122395833334, "cam_weights": [], "baseline_accuracy": 0.9799498746867168, "baseline_auc": 0.999798934352066, "baseline_run": "Custom trained on Pexels, Gen_videos, and AI-vs-Real", "resize_short_edge": 440}

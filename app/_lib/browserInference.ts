@@ -119,18 +119,18 @@ const EFFICIENTNET_META_URL = "/models/efficientnet_b0.meta.json";
 const YUNET_URL = "/models/face_detection_yunet_2023mar.onnx";
 const AI_VIDEO_LOCAL_URL = "/models/ai_video_vit.onnx";
 const AI_VIDEO_META_URL = "/models/ai_video_vit.meta.json";
-const AI_VIDEO_HF_URL =
-  "https://huggingface.co/buildborderless/CommunityForensics-DeepfakeDet-ViT/resolve/main/onnx/model_uint8.onnx";
 
 const DEFAULT_AI_VIDEO_META: BrowserModelMeta = {
   architecture: "ai_video_vit",
-  name: "CommunityForensics ViT",
+  name: "Framecheck AI ViT",
   input_size: 384,
-  mean: [0.48145466, 0.4578275, 0.40821073],
-  std: [0.26862954, 0.26130258, 0.27577711],
-  threshold: 0.5,
+  mean: [0.5, 0.5, 0.5],
+  std: [0.5, 0.5, 0.5],
+  threshold: 0.8592122395833334,
   cam_weights: [],
-  baseline_run: "CVPR 2025 Community Forensics (4,803 generative models)",
+  baseline_accuracy: 0.9799498746867168,
+  baseline_auc: 0.999798934352066,
+  baseline_run: "Custom trained on Pexels, Gen_videos, and AI-vs-Real",
 };
 
 let ortPromise: Promise<OrtGlobal> | null = null;
@@ -246,13 +246,9 @@ async function getAiVideoMeta(): Promise<BrowserModelMeta & { resize_short_edge?
 async function getAiVideoSession(ort: OrtGlobal): Promise<OrtSession> {
   if (!aiVideoSessionPromise) {
     aiVideoSessionPromise = ort.InferenceSession.create(AI_VIDEO_LOCAL_URL, { executionProviders: ["wasm"] }).catch(
-      async () => {
-        try {
-          return await ort.InferenceSession.create(AI_VIDEO_HF_URL, { executionProviders: ["wasm"] });
-        } catch (err) {
-          aiVideoSessionPromise = null;
-          throw err;
-        }
+      (err) => {
+        aiVideoSessionPromise = null;
+        throw err;
       }
     );
   }
@@ -1057,11 +1053,16 @@ export async function analyzeVideoInBrowser(
       }
     });
 
+    const displayConfidence =
+      meanScore >= threshold
+        ? 0.5 + (0.5 * (meanScore - threshold)) / Math.max(1e-6, 1 - threshold)
+        : 0.5 + (0.5 * (threshold - meanScore)) / Math.max(1e-6, threshold);
+
     return {
       label,
       raw_label: rawLabel,
       inconclusive,
-      confidence: meanScore >= 0.5 ? meanScore : 1 - meanScore,
+      confidence: displayConfidence,
       fake_score: meanScore,
       decision_threshold: threshold,
       frames_analyzed: scores.length,

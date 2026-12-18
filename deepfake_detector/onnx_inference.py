@@ -28,7 +28,7 @@ LABELS = {
     "efficientnet_b0": "EfficientNet-B0",
     "resnet50": "ResNet-50",
     "3d_cnn": "3D CNN",
-    "ai_video_vit": "CommunityForensics ViT",
+    "ai_video_vit": "Framecheck AI ViT",
 }
 
 ARCHITECTURES = {
@@ -36,6 +36,7 @@ ARCHITECTURES = {
     "ResNet-50": "resnet50",
     "3D CNN": "3d_cnn",
     "AI Video Detector": "ai_video_vit",
+    "Framecheck AI ViT": "ai_video_vit",
     "CommunityForensics ViT": "ai_video_vit",
 }
 
@@ -569,11 +570,20 @@ def analyze_video_onnx(path: str, choice: str, robustness: bool = False) -> dict
         else max(0, len(evidence) // 2)
     )
 
+    if ai_mode:
+        display_confidence = (
+            0.5 + 0.5 * (confidence - threshold) / max(1e-6, 1.0 - threshold)
+            if confidence >= threshold
+            else 0.5 + 0.5 * (threshold - confidence) / max(1e-6, threshold)
+        )
+    else:
+        display_confidence = confidence if confidence >= 0.5 else 1 - confidence
+
     return {
         "label": label,
         "raw_label": raw_label,
         "inconclusive": inconclusive,
-        "confidence": confidence if confidence >= 0.5 else 1 - confidence,
+        "confidence": float(display_confidence),
         "fake_score": confidence,
         "decision_threshold": threshold,
         "frames_analyzed": len(frames),
