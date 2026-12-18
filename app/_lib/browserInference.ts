@@ -771,6 +771,15 @@ function loadVideoElement(url: string): Promise<HTMLVideoElement> {
   });
 }
 
+function loadImageElement(url: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error("Could not decode this image format in the browser. Try JPG, PNG, or WebP."));
+    img.src = url;
+  });
+}
+
 function buildQualitySummary(
   fileSizeBytes: number,
   duration: number,
@@ -782,31 +791,36 @@ function buildQualitySummary(
   score: number,
   threshold: number,
   robustness: BrowserAnalysisResult["robustness"],
-  aiMode = false
+  aiMode = false,
+  isImage = false
 ): BrowserAnalysisResult["quality"] {
-  const bitrateKbps = duration > 0 ? (fileSizeBytes * 8) / 1000 / duration : 0;
+  const bitrateKbps = !isImage && duration > 0 ? (fileSizeBytes * 8) / 1000 / duration : 0;
   const checks: BrowserAnalysisResult["quality"]["checks"] = [];
   const addCheck = (code: string, severity: "warning" | "severe", title: string, detail: string) => {
     checks.push({ code, severity, title, detail });
   };
 
-  if (duration < 1.5) {
-    addCheck("short_clip", "severe", "Clip is very short", `Decoded duration is ${duration.toFixed(2)} seconds; temporal evidence may be insufficient.`);
-  } else if (duration < 3) {
-    addCheck("short_clip", "warning", "Short clip", `Clip duration is ${duration.toFixed(2)} seconds.`);
+  if (!isImage) {
+    if (duration < 1.5) {
+      addCheck("short_clip", "severe", "Clip is very short", `Decoded duration is ${duration.toFixed(2)} seconds; temporal evidence may be insufficient.`);
+    } else if (duration < 3) {
+      addCheck("short_clip", "warning", "Short clip", `Clip duration is ${duration.toFixed(2)} seconds.`);
+    }
   }
 
   const minSide = Math.min(width, height);
   if (minSide < 160) {
-    addCheck("low_resolution", "severe", "Very low resolution", `Video frame size is ${width}×${height}.`);
+    addCheck("low_resolution", "severe", "Very low resolution", `Media dimensions are ${width}×${height}.`);
   } else if (minSide < 320) {
-    addCheck("low_resolution", "warning", "Low resolution", `Video frame size is ${width}×${height}; subtle facial artifacts may be lost.`);
+    addCheck("low_resolution", "warning", "Low resolution", `Media dimensions are ${width}×${height}; subtle synthesis artifacts may be lost.`);
   }
 
-  if (bitrateKbps > 0 && bitrateKbps < 90) {
-    addCheck("compression", "severe", "Likely heavy compression", `Estimated bitrate is ${Math.round(bitrateKbps)} kb/s; this is a rough file-size proxy.`);
-  } else if (bitrateKbps >= 90 && bitrateKbps < 220) {
-    addCheck("compression", "warning", "Possible heavy compression", `Estimated bitrate is ${Math.round(bitrateKbps)} kb/s; this is a rough quality proxy.`);
+  if (!isImage) {
+    if (bitrateKbps > 0 && bitrateKbps < 90) {
+      addCheck("compression", "severe", "Likely heavy compression", `Estimated bitrate is ${Math.round(bitrateKbps)} kb/s; this is a rough file-size proxy.`);
+    } else if (bitrateKbps >= 90 && bitrateKbps < 220) {
+      addCheck("compression", "warning", "Possible heavy compression", `Estimated bitrate is ${Math.round(bitrateKbps)} kb/s; this is a rough quality proxy.`);
+    }
   }
 
   const needed = Math.max(3, Math.min(5, Math.ceil(sampledFrames * 0.35)));
@@ -876,8 +890,13 @@ export async function analyzeVideoInBrowser(
     options.modelChoice === "AI Video Detector" ||
     options.modelChoice === "CommunityForensics ViT";
 
+  const isImage = file.type.startsWith("image/");
+  if (isImage && !isAiMode) {
+    throw new Error("Photo uploads are supported on the AI Videos & Photos tab.");
+  }
+
   if (isAiMode) {
-    notify("Loading AI Video Detector into browser…");
+    notify("Loading AI detector into browser…");
     const ort = await loadOrt();
     const [aiMeta, aiSession, provenanceNote] = await Promise.all([
       getAiVideoMeta(),
@@ -895,47 +914,71 @@ export async function analyzeVideoInBrowser(
     let height = 0;
 
     try {
-      notify("Reading full video frames…");
-      const video = await loadVideoElement(objectUrl);
-      duration = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 1;
-      width = video.videoWidth || 384;
-      height = video.videoHeight || 384;
-
-      const sampleCount = 12;
-      const frameCanvas = makeCanvas(width, height);
-      const frameCtx = frameCanvas.getContext("2d", { willReadFrequently: true });
-      if (!frameCtx) throw new Error("Canvas 2D context unavailable.");
-
-      const startT = Math.min(0.08, duration * 0.03);
-      const endT = Math.max(startT, duration * 0.96);
-
-      for (let i = 0; i < sampleCount; i += 1) {
-        notify(`Scanning scene frame ${i + 1} of ${sampleCount}…`);
-        const t = startT + ((endT - startT) * i) / (sampleCount - 1);
-        await seekVideo(video, t);
-        frameCtx.drawImage(video, 0, 0, width, height);
+      if (isImage) {
+        notify("Inspecting photo…");
+        const img = await loadImageElement(objectUrl);
+        width = img.naturalWidth || img.width || 384;
+        height = img.naturalHeight || img.height || 384;
+        const frameCanvas = makeCanvas(width, height);
+        const frameCtx = frameCanvas.getContext("2d", { willReadFrequently: true });
+        if (!frameCtx) throw new Error("Canvas 2D context unavailable.");
+        frameCtx.drawImage(img, 0, 0, width, height);
 
         const crop = prepareAiVideoCrop(frameCanvas, aiMeta.resize_short_edge ?? 440, aiMeta.input_size || 384);
         blurScores.push(laplacianVariance(crop));
-
         const { prob, activation } = await scoreAiVideoCrop(crop, aiSession, ort, aiMeta, true);
         crops.push(crop);
         scores.push(prob);
         evidence.push({
-          frame_number: Math.max(1, Math.round(t * 30)),
-          timestamp: Number(t.toFixed(2)),
+          frame_number: 1,
+          timestamp: 0,
           score: prob,
           activation,
           score_kind: "ai_frame_score",
         });
-        await yieldToBrowser();
+      } else {
+        notify("Reading full video frames…");
+        const video = await loadVideoElement(objectUrl);
+        duration = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 1;
+        width = video.videoWidth || 384;
+        height = video.videoHeight || 384;
+
+        const sampleCount = 12;
+        const frameCanvas = makeCanvas(width, height);
+        const frameCtx = frameCanvas.getContext("2d", { willReadFrequently: true });
+        if (!frameCtx) throw new Error("Canvas 2D context unavailable.");
+
+        const startT = Math.min(0.08, duration * 0.03);
+        const endT = Math.max(startT, duration * 0.96);
+
+        for (let i = 0; i < sampleCount; i += 1) {
+          notify(`Scanning scene frame ${i + 1} of ${sampleCount}…`);
+          const t = startT + ((endT - startT) * i) / (sampleCount - 1);
+          await seekVideo(video, t);
+          frameCtx.drawImage(video, 0, 0, width, height);
+
+          const crop = prepareAiVideoCrop(frameCanvas, aiMeta.resize_short_edge ?? 440, aiMeta.input_size || 384);
+          blurScores.push(laplacianVariance(crop));
+
+          const { prob, activation } = await scoreAiVideoCrop(crop, aiSession, ort, aiMeta, true);
+          crops.push(crop);
+          scores.push(prob);
+          evidence.push({
+            frame_number: Math.max(1, Math.round(t * 30)),
+            timestamp: Number(t.toFixed(2)),
+            score: prob,
+            activation,
+            score_kind: "ai_frame_score",
+          });
+          await yieldToBrowser();
+        }
       }
     } finally {
       URL.revokeObjectURL(objectUrl);
     }
 
     if (scores.length === 0) {
-      throw new Error("No decodable frames were found in this video.");
+      throw new Error(isImage ? "Could not decode this photo." : "No decodable frames were found in this video.");
     }
 
     const meanScore = scores.reduce((acc, v) => acc + v, 0) / scores.length;
@@ -975,8 +1018,10 @@ export async function analyzeVideoInBrowser(
       notify("Testing Gaussian blur stability…");
       pushVariant("Gaussian blur", await scoreVariant(crops.map((c) => blurCanvas(c, 1.6))));
 
-      const sparse = scores.filter((_, idx) => idx % 2 === 0);
-      pushVariant("Sparse frame sampling", sparse.reduce((a, b) => a + b, 0) / Math.max(1, sparse.length));
+      if (scores.length > 1) {
+        const sparse = scores.filter((_, idx) => idx % 2 === 0);
+        pushVariant("Sparse frame sampling", sparse.reduce((a, b) => a + b, 0) / Math.max(1, sparse.length));
+      }
 
       robustness = {
         model: aiMeta.name,
@@ -996,7 +1041,8 @@ export async function analyzeVideoInBrowser(
       meanScore,
       threshold,
       robustness,
-      true
+      true,
+      isImage
     );
     const inconclusive = quality.inconclusive_reasons.length > 0;
     const label = inconclusive ? "Inconclusive" : rawLabel;

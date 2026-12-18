@@ -72,8 +72,13 @@ def health():
 
 @app.post("/analyze")
 async def analyze(video: UploadFile = File(...), model: str = Form("Ensemble"), robustness: bool = Form(False)):
-    if not video.content_type or not video.content_type.startswith("video/"):
-        raise HTTPException(400, "Upload must be a video.")
+    content_type = (video.content_type or "").lower()
+    is_ai_model = model in ("AI Video Detector", "CommunityForensics ViT")
+    if content_type.startswith("image/"):
+        if not is_ai_model:
+            raise HTTPException(400, "Photo uploads are supported by the AI Video & Photo detector.")
+    elif not content_type.startswith("video/"):
+        raise HTTPException(400, "Upload must be a video or image file.")
 
     suffix = Path(video.filename or "upload.mp4").suffix or ".mp4"
     written = 0

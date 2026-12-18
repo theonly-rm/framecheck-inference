@@ -39,6 +39,8 @@ ARCHITECTURES = {
     "CommunityForensics ViT": "ai_video_vit",
 }
 
+IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff"}
+
 AI_PROVENANCE_MARKERS = (
     (re.compile(r"\bc2pa\b"), "C2PA Content Credentials box detected"),
     (re.compile(r"jumbc2pa"), "JUMBF C2PA provenance container detected"),
@@ -285,12 +287,13 @@ def _robustness_sweep(arch: str, model_dir: Path, frames_rgb: list[np.ndarray], 
     add("JPEG quality 40", [cv2.imdecode(cv2.imencode(".jpg", f, [cv2.IMWRITE_JPEG_QUALITY, 40])[1], cv2.IMREAD_COLOR)[:, :, ::-1] for f in frames_rgb])
     add("Half-size then upscaled", [cv2.resize(cv2.resize(f, (half_size, half_size)), (frame_size, frame_size)) for f in frames_rgb])
     add("Gaussian blur", [cv2.GaussianBlur(f, (7, 7), 2) for f in frames_rgb])
-    add("Sparse 8-frame sampling", [frames_rgb[int(i)] for i in np.linspace(0, len(frames_rgb) - 1, min(8, len(frames_rgb))).astype(int)])
+    if len(frames_rgb) > 1:
+        add("Sparse 8-frame sampling", [frames_rgb[int(i)] for i in np.linspace(0, len(frames_rgb) - 1, min(8, len(frames_rgb))).astype(int)])
     return {"model": LABELS[arch], "baseline_score": baseline, "results": results}
 
 
-def _quality_report(path: str, count: int, fps: float, frames: list[np.ndarray], frame_shapes: list[tuple[int, int]], detected_faces: int, blur_scores: list[float], scores: list[float], thresholds: list[float], robustness: dict | None, ai_mode: bool = False) -> dict:
-    duration = count / fps if fps > 0 else 0.0
+def _quality_report(path: str, count: int, fps: float, frames: list[np.ndarray], frame_shapes: list[tuple[int, int]], detected_faces: int, blur_scores: list[float], scores: list[float], thresholds: list[float], robustness: dict | None, ai_mode: bool = False, is_image: bool = False) -> dict:
+    duration = 0.0 if is_image else (count / fps if fps > 0 else 0.0)
     size = Path(path).stat().st_size
     width, height = frame_shapes[0] if frame_shapes else (0, 0)
     bitrate_kbps = (size * 8 / 1000 / duration) if duration > 0 else 0.0
@@ -299,20 +302,22 @@ def _quality_report(path: str, count: int, fps: float, frames: list[np.ndarray],
     def check(code: str, severity: str, title: str, detail: str) -> None:
         checks.append({"code": code, "severity": severity, "title": title, "detail": detail})
 
-    if duration < 1.5:
-        check("short_clip", "severe", "Clip is very short", f"Decoded source duration is {duration:.2f} seconds; temporal evidence may be insufficient.")
-    elif duration < 3:
-        check("short_clip", "warning", "Short clip", f"Clip duration is {duration:.2f} seconds.")
+    if not is_image:
+        if duration < 1.5:
+            check("short_clip", "severe", "Clip is very short", f"Decoded source duration is {duration:.2f} seconds; temporal evidence may be insufficient.")
+        elif duration < 3:
+            check("short_clip", "warning", "Short clip", f"Clip duration is {duration:.2f} seconds.")
 
     if min(width, height) < 160:
         check("low_resolution", "severe", "Very low resolution", f"Sampled frame size is {width}×{height}.")
     elif min(width, height) < 320:
         check("low_resolution", "warning", "Low resolution", f"Sampled frame size is {width}×{height}; facial artifacts may be lost.")
 
-    if bitrate_kbps < 90:
-        check("compression", "severe", "Likely heavy compression", f"Estimated bitrate is {bitrate_kbps:.0f} kb/s; this is a rough quality proxy, not a codec-level measurement.")
-    elif bitrate_kbps < 220:
-        check("compression", "warning", "Possible heavy compression", f"Estimated bitrate is {bitrate_kbps:.0f} kb/s; this is a rough quality proxy.")
+    if not is_image:
+        if bitrate_kbps < 90:
+            check("compression", "severe", "Likely heavy compression", f"Estimated bitrate is {bitrate_kbps:.0f} kb/s; this is a rough quality proxy, not a codec-level measurement.")
+        elif bitrate_kbps < 220:
+            check("compression", "warning", "Possible heavy compression", f"Estimated bitrate is {bitrate_kbps:.0f} kb/s; this is a rough quality proxy.")
 
     needed = max(3, min(5, int(np.ceil(len(frames) * 0.35))))
     if not ai_mode:
@@ -377,11 +382,7 @@ def analyze_video_onnx(path: str, choice: str, robustness: bool = False) -> dict
     if robustness and compare_all:
         raise ValueError("Run the robustness lab with one selected model at a time.")
 
-    cap = cv2.VideoCapture(str(path))
-    count = max(1, int(cap.get(cv2.CAP_PROP_FRAME_COUNT)))
-    fps = float(cap.get(cv2.CAP_PROP_FPS) or 0)
-    indexes = np.linspace(0, count - 1, min(count, 16)).astype(int)
-
+    is_image = Path(path).suffix.lower() in IMAGE_EXTENSIONS
     ai_meta = _load_meta("ai_video_vit", model_dir) if ai_mode and (model_dir / "ai_video_vit.meta.json").is_file() else {}
     short_edge = int(ai_meta.get("resize_short_edge", 440))
     ai_crop_size = int(ai_meta.get("input_size", 384))
@@ -393,32 +394,52 @@ def analyze_video_onnx(path: str, choice: str, robustness: bool = False) -> dict
     detected_faces = 0
     blur_scores: list[float] = []
     frame_shapes: list[tuple[int, int]] = []
+    count = 1
+    fps = 0.0
 
-    for idx in indexes:
-        cap.set(cv2.CAP_PROP_POS_FRAMES, int(idx))
-        ok, frame = cap.read()
-        if not ok:
-            continue
-        frame_shapes.append((frame.shape[1], frame.shape[0]))
-        if ai_mode:
-            rgb_crop = _prepare_ai_video_crop(frame, short_edge=short_edge, crop_size=ai_crop_size)
-            blur_scores.append(float(cv2.Laplacian(cv2.cvtColor(rgb_crop, cv2.COLOR_RGB2GRAY), cv2.CV_64F).var()))
-            frames.append(rgb_crop)
-        else:
-            aligned = aligned_face_crop(frame, face_detector, size=224, margin=0.12)
-            if aligned is not None:
-                detected_faces += 1
-                crop, _confidence = aligned
-                blur_scores.append(float(cv2.Laplacian(cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY), cv2.CV_64F).var()))
+    if is_image:
+        if not ai_mode:
+            raise ValueError("Photo uploads are supported by the AI Video & Photo detector.")
+        img_bgr = cv2.imread(str(path), cv2.IMREAD_COLOR)
+        if img_bgr is None:
+            raise ValueError("Could not decode image file.")
+        frame_shapes.append((img_bgr.shape[1], img_bgr.shape[0]))
+        rgb_crop = _prepare_ai_video_crop(img_bgr, short_edge=short_edge, crop_size=ai_crop_size)
+        blur_scores.append(float(cv2.Laplacian(cv2.cvtColor(rgb_crop, cv2.COLOR_RGB2GRAY), cv2.CV_64F).var()))
+        frames.append(rgb_crop)
+        frame_numbers.append(1)
+        timestamps.append(0.0)
+    else:
+        cap = cv2.VideoCapture(str(path))
+        count = max(1, int(cap.get(cv2.CAP_PROP_FRAME_COUNT)))
+        fps = float(cap.get(cv2.CAP_PROP_FPS) or 0)
+        indexes = np.linspace(0, count - 1, min(count, 16)).astype(int)
+
+        for idx in indexes:
+            cap.set(cv2.CAP_PROP_POS_FRAMES, int(idx))
+            ok, frame = cap.read()
+            if not ok:
+                continue
+            frame_shapes.append((frame.shape[1], frame.shape[0]))
+            if ai_mode:
+                rgb_crop = _prepare_ai_video_crop(frame, short_edge=short_edge, crop_size=ai_crop_size)
+                blur_scores.append(float(cv2.Laplacian(cv2.cvtColor(rgb_crop, cv2.COLOR_RGB2GRAY), cv2.CV_64F).var()))
+                frames.append(rgb_crop)
             else:
-                h, w = frame.shape[:2]
-                side = min(h, w)
-                x, y = (w - side) // 2, (h - side) // 2
-                crop = cv2.resize(frame[y : y + side, x : x + side], (224, 224))
-            frames.append(cv2.cvtColor(crop, cv2.COLOR_BGR2RGB))
-        frame_numbers.append(int(idx))
-        timestamps.append(float(idx / fps) if fps > 0 else 0.0)
-    cap.release()
+                aligned = aligned_face_crop(frame, face_detector, size=224, margin=0.12)
+                if aligned is not None:
+                    detected_faces += 1
+                    crop, _confidence = aligned
+                    blur_scores.append(float(cv2.Laplacian(cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY), cv2.CV_64F).var()))
+                else:
+                    h, w = frame.shape[:2]
+                    side = min(h, w)
+                    x, y = (w - side) // 2, (h - side) // 2
+                    crop = cv2.resize(frame[y : y + side, x : x + side], (224, 224))
+                frames.append(cv2.cvtColor(crop, cv2.COLOR_BGR2RGB))
+            frame_numbers.append(int(idx))
+            timestamps.append(float(idx / fps) if fps > 0 else 0.0)
+        cap.release()
 
     if not frames:
         raise ValueError("No decodable video frames were found.")
@@ -527,7 +548,7 @@ def analyze_video_onnx(path: str, choice: str, robustness: bool = False) -> dict
         cam_data = evidence[len(evidence) // 2]["activation"]
 
     robustness_report = _robustness_sweep(used[0], model_dir, frames, float(thresholds[0]), float(scores[0])) if robustness else None
-    quality = _quality_report(path, count, fps, frames, frame_shapes, detected_faces, blur_scores, scores, thresholds, robustness_report, ai_mode=ai_mode)
+    quality = _quality_report(path, count, fps, frames, frame_shapes, detected_faces, blur_scores, scores, thresholds, robustness_report, ai_mode=ai_mode, is_image=is_image)
     inconclusive = bool(quality["inconclusive_reasons"])
     label = "Inconclusive" if inconclusive else raw_label
 

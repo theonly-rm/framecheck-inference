@@ -1,11 +1,11 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Activity, CircleHelp, ScanFace, X } from "lucide-react";
+import { Activity, CircleHelp, ScanFace, Sparkles, X } from "lucide-react";
 import { AccountChip } from "./AuthContext";
 
 type SiteHeaderProps = {
-  active: "analyze" | "evaluation";
+  active: "analyze" | "ai-detector" | "evaluation";
 };
 
 export function SiteHeader({ active }: SiteHeaderProps) {
@@ -34,7 +34,11 @@ export function SiteHeader({ active }: SiteHeaderProps) {
           <nav className="primary-nav" aria-label="Primary navigation">
             <a className={`nav-tab ${active === "analyze" ? "active" : ""}`} href="/">
               <ScanFace size={15} />
-              <span>Analyze</span>
+              <span>Deepfakes</span>
+            </a>
+            <a className={`nav-tab ${active === "ai-detector" ? "active" : ""}`} href="/ai-detector">
+              <Sparkles size={15} />
+              <span>AI Videos</span>
             </a>
             <a className={`nav-tab ${active === "evaluation" ? "active" : ""}`} href="/evaluation">
               <Activity size={15} />
@@ -62,16 +66,16 @@ export function SiteHeader({ active }: SiteHeaderProps) {
             <div className="help-drawer">
               <div className="help-steps">
                 <div>
-                  <strong>1. Sample &amp; align faces</strong>
-                  <p>Extracts frames across the clip and crops faces with OpenCV YuNet before scoring.</p>
+                  <strong>1. Deepfakes vs. AI Videos</strong>
+                  <p>Use Deepfakes for face swaps (EfficientNet-B0, ResNet-50, 3D CNN), or AI Videos to check whole scenes and photos.</p>
                 </div>
                 <div>
-                  <strong>2. Compare spatial &amp; temporal models</strong>
-                  <p>Scores individual frames with EfficientNet-B0 and ResNet-50, and 16-frame sequences with a 3D CNN.</p>
+                  <strong>2. Private browser or backend</strong>
+                  <p>Run ONNX models directly inside your browser (private, on-device) or via the hosted FastAPI service.</p>
                 </div>
                 <div>
-                  <strong>3. Flag uncertainty</strong>
-                  <p>Marks blurry, heavily compressed, or borderline clips as inconclusive rather than guessing.</p>
+                  <strong>3. Reliability &amp; provenance</strong>
+                  <p>Inspect frame-by-frame scores, robustness stress tests, quality warnings, and container metadata markers.</p>
                 </div>
               </div>
               <button type="button" className="icon-btn" onClick={() => setHelpOpen(false)} aria-label="Close guide">
