@@ -18,6 +18,16 @@ def build_image_model(architecture: str, pretrained: bool = True) -> nn.Module:
     raise ValueError(f"Unsupported image architecture: {architecture}")
 
 
+DEFAULT_AI_BACKBONE = "vit_small_patch16_384.augreg_in21k_ft_in1k"
+
+
+def build_ai_detector_model(backbone: str = DEFAULT_AI_BACKBONE, pretrained: bool = True) -> nn.Module:
+    """Option-1 single-logit Vision Transformer / ConvNeXt for general AI-generated media detection."""
+    import timm
+
+    return timm.create_model(backbone, pretrained=pretrained, num_classes=1)
+
+
 class Temporal3DCNN(nn.Module):
     """Compact 3D CNN for a clip shaped [batch, channels, time, height, width]."""
     def __init__(self, num_classes: int = 2):

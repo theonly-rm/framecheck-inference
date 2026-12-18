@@ -10,7 +10,7 @@ import onnx
 import torch
 from torch import nn
 
-from deepfake_detector.models.classifiers import Temporal3DCNN, build_image_model
+from deepfake_detector.models.classifiers import DEFAULT_AI_BACKBONE, Temporal3DCNN, build_ai_detector_model, build_image_model
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_OUT_DIR = ROOT / "public" / "models"
@@ -33,6 +33,12 @@ BASELINE_REFERENCES = {
         "baseline_accuracy": 0.756,
         "baseline_auc": 0.598,
         "baseline_run": "FF++ c23 YuNet-crop evaluation",
+    },
+    "ai_video_vit": {
+        "name": "Framecheck AI ViT",
+        "baseline_accuracy": None,
+        "baseline_auc": None,
+        "baseline_run": "Custom trained on Pexels, Gen_videos, and AI-vs-Real",
     },
 }
 
@@ -118,26 +124,43 @@ def _build_wrapper(architecture: str, state_dict: dict) -> tuple[nn.Module, torc
         weights = (linear.weight[1] - linear.weight[0]).detach().cpu().tolist()
         return Temporal3DExportWrapper(base).eval(), torch.randn(1, 3, 16, 112, 112), weights, 112
 
+    if architecture == "ai_video_vit":
+        backbone = checkpoint.get("backbone", DEFAULT_AI_BACKBONE) if isinstance(checkpoint, dict) else DEFAULT_AI_BACKBONE
+        model = build_ai_detector_model(backbone=backbone, pretrained=False)
+        model.load_state_dict(state_dict)
+        model.eval()
+        return model, torch.randn(1, 3, 384, 384), [], 384
+
     raise ValueError(f"Unsupported architecture: {architecture}")
 
 
 def export_architecture(architecture: str, checkpoint_path: Path, out_dir: Path, quantize: bool = False) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
-    wrapper, dummy, cam_weights, input_size = _build_wrapper(architecture, checkpoint["state_dict"])
+    if architecture == "ai_video_vit":
+        backbone = checkpoint.get("backbone", DEFAULT_AI_BACKBONE)
+        wrapper = build_ai_detector_model(backbone=backbone, pretrained=False)
+        wrapper.load_state_dict(checkpoint["state_dict"])
+        wrapper.eval()
+        dummy = torch.randn(1, 3, int(checkpoint.get("input_size", 384)), int(checkpoint.get("input_size", 384)))
+        cam_weights: list[float] = []
+        input_size = int(checkpoint.get("input_size", 384))
+    else:
+        wrapper, dummy, cam_weights, input_size = _build_wrapper(architecture, checkpoint["state_dict"])
 
     onnx_path = out_dir / f"{architecture}.onnx"
+    is_ai = architecture == "ai_video_vit"
     export_kwargs = {
         "export_params": True,
-        "opset_version": 17,
+        "opset_version": 18 if is_ai else 17,
         "do_constant_folding": True,
-        "input_names": ["input"],
-        "output_names": ["logits", "features"],
-        "dynamic_axes": {
-            "input": {0: "batch"},
-            "logits": {0: "batch"},
-            "features": {0: "batch"},
-        },
+        "input_names": ["pixel_values" if is_ai else "input"],
+        "output_names": ["logits"] if is_ai else ["logits", "features"],
+        "dynamic_axes": (
+            {"pixel_values": {0: "batch"}, "logits": {0: "batch"}}
+            if is_ai
+            else {"input": {0: "batch"}, "logits": {0: "batch"}, "features": {0: "batch"}}
+        ),
     }
     try:
         torch.onnx.export(wrapper, dummy, str(onnx_path), dynamo=False, **export_kwargs)
@@ -155,23 +178,29 @@ def export_architecture(architecture: str, checkpoint_path: Path, out_dir: Path,
 
         tmp_fp32 = out_dir / f"{architecture}.fp32.onnx"
         onnx_path.rename(tmp_fp32)
-        quantize_dynamic(str(tmp_fp32), str(onnx_path), weight_type=QuantType.QUInt8)
+        q_kwargs = {"weight_type": QuantType.QUInt8}
+        if architecture == "ai_video_vit":
+            # Keep Conv in FP32 so onnxruntime-web WASM never hits ConvInteger errors.
+            q_kwargs["op_types_to_quantize"] = ["MatMul"]
+        quantize_dynamic(str(tmp_fp32), str(onnx_path), **q_kwargs)
         tmp_fp32.unlink()
 
     ref = BASELINE_REFERENCES[architecture]
     meta = {
         "architecture": architecture,
         "name": ref["name"],
-        "scope": "clip" if architecture == "3d_cnn" else "frames",
+        "scope": "ai_video" if architecture == "ai_video_vit" else ("clip" if architecture == "3d_cnn" else "frames"),
         "input_size": input_size,
-        "mean": [0.485, 0.456, 0.406],
-        "std": [0.229, 0.224, 0.225],
+        "mean": checkpoint.get("mean", [0.485, 0.456, 0.406]),
+        "std": checkpoint.get("std", [0.229, 0.224, 0.225]),
         "threshold": float(checkpoint.get("threshold", 0.5)),
         "cam_weights": [round(float(v), 6) for v in cam_weights],
-        "baseline_accuracy": ref["baseline_accuracy"],
-        "baseline_auc": ref["baseline_auc"],
+        "baseline_accuracy": checkpoint.get("test", {}).get("accuracy", ref["baseline_accuracy"]),
+        "baseline_auc": checkpoint.get("test", {}).get("auc", ref["baseline_auc"]),
         "baseline_run": ref["baseline_run"],
     }
+    if architecture == "ai_video_vit":
+        meta["resize_short_edge"] = int(checkpoint.get("resize_short_edge", 440))
     meta_path = out_dir / f"{architecture}.meta.json"
     meta_path.write_text(json.dumps(meta))
 
@@ -199,7 +228,7 @@ def main() -> None:
     parser.add_argument("--checkpoint", type=Path, help="Single .pt checkpoint file to export.")
     parser.add_argument(
         "--architecture",
-        choices=["efficientnet_b0", "resnet50", "3d_cnn"],
+        choices=["efficientnet_b0", "resnet50", "3d_cnn", "ai_video_vit"],
         default="efficientnet_b0",
         help="Architecture name when exporting a single --checkpoint.",
     )
@@ -226,10 +255,16 @@ def main() -> None:
         action="store_true",
         help="Dynamically quantize resnet50 ONNX weights to uint8 (~24 MB instead of ~94 MB).",
     )
+    parser.add_argument(
+        "--quantize-ai",
+        action="store_true",
+        help="Dynamically quantize ai_video_vit MatMul layers to uint8 (~23 MB, WASM-safe).",
+    )
     args = parser.parse_args()
 
     if args.checkpoint:
-        export_architecture(args.architecture, args.checkpoint, args.out_dir, quantize=args.quantize_resnet)
+        quantize = args.quantize_resnet or (args.quantize_ai and args.architecture == "ai_video_vit")
+        export_architecture(args.architecture, args.checkpoint, args.out_dir, quantize=quantize)
     else:
         export_directory(args.checkpoint_dir, args.out_dir, args.architectures, args.quantize_resnet)
 
