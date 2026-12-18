@@ -17,7 +17,7 @@ from deepfake_detector.onnx_inference import analyze_video_onnx, available_model
 MAX_UPLOAD_BYTES = 500 * 1024 * 1024
 YUNET_URL = "https://huggingface.co/opencv/face_detection_yunet/resolve/main/face_detection_yunet_2023mar.onnx"
 DEFAULT_HF_BASE = "https://huggingface.co/theonly-rm/framecheck-weights/resolve/main"
-AI_VIDEO_URL = "https://huggingface.co/buildborderless/CommunityForensics-DeepfakeDet-ViT/resolve/main/onnx/model_int8.onnx"
+AI_VIDEO_URL = "https://huggingface.co/buildborderless/CommunityForensics-DeepfakeDet-ViT/resolve/main/onnx/model_uint8.onnx"
 
 app = FastAPI(title="Framecheck ONNX inference API", version="0.1.0")
 default_origins = "https://framecheck-deepfake.vercel.app,https://framecheck-deepfake-rm-8005.vercel.app,http://localhost:3000"
@@ -93,3 +93,5 @@ async def analyze(video: UploadFile = File(...), model: str = Form("Ensemble"), 
             raise HTTPException(422, str(e)) from e
         except RuntimeError as e:
             raise HTTPException(503, str(e)) from e
+        except Exception as e:
+            raise HTTPException(500, f"Inference error ({type(e).__name__}): {e}") from e

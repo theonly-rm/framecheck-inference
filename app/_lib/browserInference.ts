@@ -120,7 +120,7 @@ const YUNET_URL = "/models/face_detection_yunet_2023mar.onnx";
 const AI_VIDEO_LOCAL_URL = "/models/ai_video_vit.onnx";
 const AI_VIDEO_META_URL = "/models/ai_video_vit.meta.json";
 const AI_VIDEO_HF_URL =
-  "https://huggingface.co/buildborderless/CommunityForensics-DeepfakeDet-ViT/resolve/main/onnx/model_int8.onnx";
+  "https://huggingface.co/buildborderless/CommunityForensics-DeepfakeDet-ViT/resolve/main/onnx/model_uint8.onnx";
 
 const DEFAULT_AI_VIDEO_META: BrowserModelMeta = {
   architecture: "ai_video_vit",
@@ -245,14 +245,16 @@ async function getAiVideoMeta(): Promise<BrowserModelMeta & { resize_short_edge?
 
 async function getAiVideoSession(ort: OrtGlobal): Promise<OrtSession> {
   if (!aiVideoSessionPromise) {
-    aiVideoSessionPromise = (async () => {
-      const localOk = await assetExists(AI_VIDEO_LOCAL_URL);
-      const url = localOk ? AI_VIDEO_LOCAL_URL : AI_VIDEO_HF_URL;
-      return ort.InferenceSession.create(url, { executionProviders: ["wasm"] });
-    })().catch((err) => {
-      aiVideoSessionPromise = null;
-      throw err;
-    });
+    aiVideoSessionPromise = ort.InferenceSession.create(AI_VIDEO_LOCAL_URL, { executionProviders: ["wasm"] }).catch(
+      async () => {
+        try {
+          return await ort.InferenceSession.create(AI_VIDEO_HF_URL, { executionProviders: ["wasm"] });
+        } catch (err) {
+          aiVideoSessionPromise = null;
+          throw err;
+        }
+      }
+    );
   }
   return aiVideoSessionPromise;
 }
