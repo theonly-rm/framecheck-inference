@@ -1,0 +1,25 @@
+{
+  "architecture": "efficientnet_b0",
+  "threshold": 0.9976652562618256,
+  "threshold_selection": "max validation balanced accuracy",
+  "validation_unit": "video (mean frame probability)",
+  "validation": {
+    "accuracy": 0.7678571428571429,
+    "balanced_accuracy": 0.7321428571428572,
+    "auc": 0.8035867346938775,
+    "precision": 0.9243697478991597,
+    "recall": 0.7857142857142857,
+    "f1": 0.8494208494208494
+  },
+  "test": {
+    "accuracy": 0.7869047619047619,
+    "balanced_accuracy": 0.735,
+    "auc": 0.8286071428571428,
+    "precision": 0.9222042139384117,
+    "recall": 0.8128571428571428,
+    "f1": 0.8640850417615793
+  },
+  "device": "mps",
+  "validation_examples": 840,
+  "test_examples": 840
+}

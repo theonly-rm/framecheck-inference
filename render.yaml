@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: framecheck-inference
+    runtime: docker
+    dockerfilePath: ./deploy/render/Dockerfile
+    dockerContext: .
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: ALLOWED_ORIGINS
+        value: https://framecheck-deepfake.vercel.app,https://framecheck-deepfake-rm-8005.vercel.app,http://localhost:3000
+      - key: ONNX_MODEL_DIR
+        value: /app/public/models
+      - key: MODEL_BASE_URL
+        value: https://huggingface.co/theonly-rm/framecheck-weights/resolve/main

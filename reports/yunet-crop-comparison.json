@@ -1,0 +1,113 @@
+{
+  "comparison": "same official FF++ test videos; existing weights; thresholds selected independently on each validation split",
+  "results": [
+    {
+      "model": "resnet50",
+      "baseline_test": {
+        "accuracy": 0.7297619047619047,
+        "balanced_accuracy": 0.6207142857142857,
+        "auc": 0.6842448979591838,
+        "precision": 0.8784,
+        "recall": 0.7842857142857143,
+        "f1": 0.8286792452830188
+      },
+      "yunet_crop_test": {
+        "accuracy": 0.7535714285714286,
+        "balanced_accuracy": 0.6521428571428571,
+        "auc": 0.7057959183673469,
+        "precision": 0.8894154818325435,
+        "recall": 0.8042857142857143,
+        "f1": 0.8447111777944486
+      },
+      "delta": {
+        "accuracy": 0.0238095238,
+        "balanced_accuracy": 0.0314285714,
+        "auc": 0.0215510204,
+        "precision": 0.0110154818,
+        "recall": 0.02,
+        "f1": 0.0160319325
+      }
+    },
+    {
+      "model": "efficientnet_b0",
+      "baseline_test": {
+        "accuracy": 0.7869047619047619,
+        "balanced_accuracy": 0.735,
+        "auc": 0.8286071428571428,
+        "precision": 0.9222042139384117,
+        "recall": 0.8128571428571428,
+        "f1": 0.8640850417615793
+      },
+      "yunet_crop_test": {
+        "accuracy": 0.7952380952380952,
+        "balanced_accuracy": 0.7742857142857142,
+        "auc": 0.8581632653061225,
+        "precision": 0.94,
+        "recall": 0.8057142857142857,
+        "f1": 0.8676923076923077
+      },
+      "delta": {
+        "accuracy": 0.0083333333,
+        "balanced_accuracy": 0.0392857143,
+        "auc": 0.0295561224,
+        "precision": 0.0177957861,
+        "recall": -0.0071428571,
+        "f1": 0.0036072659
+      }
+    },
+    {
+      "model": "3d_cnn",
+      "baseline_test": {
+        "accuracy": 0.6488095238095238,
+        "balanced_accuracy": 0.5578571428571428,
+        "auc": 0.5821530612244898,
+        "precision": 0.8571428571428571,
+        "recall": 0.6942857142857143,
+        "f1": 0.7671665351223362
+      },
+      "yunet_crop_test": {
+        "accuracy": 0.7559523809523809,
+        "balanced_accuracy": 0.565,
+        "auc": 0.5983979591836734,
+        "precision": 0.8550932568149211,
+        "recall": 0.8514285714285714,
+        "f1": 0.8532569792412312
+      },
+      "delta": {
+        "accuracy": 0.1071428571,
+        "balanced_accuracy": 0.0071428571,
+        "auc": 0.016244898,
+        "precision": -0.0020496003,
+        "recall": 0.1571428571,
+        "f1": 0.0860904441
+      }
+    },
+    {
+      "model": "ensemble",
+      "baseline_test": {
+        "accuracy": 0.7226190476190476,
+        "balanced_accuracy": 0.6307142857142858,
+        "auc": 0.6565510204081633,
+        "precision": 0.8834154351395731,
+        "recall": 0.7685714285714286,
+        "f1": 0.8220015278838808
+      },
+      "yunet_crop_test": {
+        "accuracy": 0.7535714285714286,
+        "balanced_accuracy": 0.635,
+        "auc": 0.675234693877551,
+        "precision": 0.8821705426356589,
+        "recall": 0.8128571428571428,
+        "f1": 0.846096654275093
+      },
+      "delta": {
+        "accuracy": 0.030952381,
+        "balanced_accuracy": 0.0042857143,
+        "auc": 0.0186836735,
+        "precision": -0.0012448925,
+        "recall": 0.0442857143,
+        "f1": 0.0240951264
+      }
+    }
+  ]
+}

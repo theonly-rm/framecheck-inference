@@ -1,0 +1,25 @@
+{
+  "architecture": "ensemble",
+  "threshold": 0.8562439829111099,
+  "threshold_selection": "max validation balanced accuracy",
+  "validation_unit": "video (mean frame probability)",
+  "validation": {
+    "accuracy": 0.7083333333333334,
+    "balanced_accuracy": 0.6478571428571429,
+    "auc": 0.6701020408163265,
+    "precision": 0.8929188255613126,
+    "recall": 0.7385714285714285,
+    "f1": 0.8084440969507428
+  },
+  "test": {
+    "accuracy": 0.7226190476190476,
+    "balanced_accuracy": 0.6307142857142858,
+    "auc": 0.6565510204081633,
+    "precision": 0.8834154351395731,
+    "recall": 0.7685714285714286,
+    "f1": 0.8220015278838808
+  },
+  "device": "mps",
+  "validation_examples": 840,
+  "test_examples": 840
+}

@@ -1,0 +1,80 @@
+{
+  "dataset": "FaceForensics++ c23 YuNet crops",
+  "splits": {
+    "train": {
+      "real": {
+        "videos": 720,
+        "crops": 2880,
+        "crops_per_video": {
+          "4": 720
+        },
+        "incomplete_or_malformed": []
+      },
+      "fake": {
+        "videos": 3600,
+        "crops": 14400,
+        "crops_per_video": {
+          "4": 3600
+        },
+        "incomplete_or_malformed": []
+      }
+    },
+    "val": {
+      "real": {
+        "videos": 140,
+        "crops": 559,
+        "crops_per_video": {
+          "3": 1,
+          "4": 139
+        },
+        "incomplete_or_malformed": []
+      },
+      "fake": {
+        "videos": 700,
+        "crops": 2798,
+        "crops_per_video": {
+          "3": 2,
+          "4": 698
+        },
+        "incomplete_or_malformed": []
+      }
+    },
+    "test": {
+      "real": {
+        "videos": 140,
+        "crops": 560,
+        "crops_per_video": {
+          "4": 140
+        },
+        "incomplete_or_malformed": []
+      },
+      "fake": {
+        "videos": 700,
+        "crops": 2800,
+        "crops_per_video": {
+          "4": 700
+        },
+        "incomplete_or_malformed": []
+      }
+    }
+  },
+  "source_video_split_leakage": [],
+  "checks": [
+    {
+      "split": "train",
+      "classes_have_crops": true,
+      "matched_preprocessing": true
+    },
+    {
+      "split": "val",
+      "classes_have_crops": true,
+      "matched_preprocessing": true
+    },
+    {
+      "split": "test",
+      "classes_have_crops": true,
+      "matched_preprocessing": true
+    }
+  ],
+  "status": "pass"
+}
