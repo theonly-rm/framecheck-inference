@@ -29,7 +29,8 @@ ENV PORT=10000 \
     ONNX_MODEL_DIR=/app/public/models \
     MODEL_BASE_URL=https://huggingface.co/theonly-rm/framecheck-weights/resolve/main \
     OMP_NUM_THREADS=1 \
-    OPENBLAS_NUM_THREADS=1
+    OPENBLAS_NUM_THREADS=1 \
+    MALLOC_ARENA_MAX=2
 
 EXPOSE 10000
 

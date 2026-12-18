@@ -29,7 +29,7 @@ def _download_if_missing(url: str, dest: Path, required: bool = False) -> None:
         return
     dest.parent.mkdir(parents=True, exist_ok=True)
     try:
-        with urllib.request.urlopen(url, timeout=8) as resp, open(dest, "wb") as out:
+        with urllib.request.urlopen(url, timeout=30) as resp, open(dest, "wb") as out:
             while chunk := resp.read(1024 * 1024):
                 out.write(chunk)
     except (urllib.error.URLError, TimeoutError, OSError) as exc:

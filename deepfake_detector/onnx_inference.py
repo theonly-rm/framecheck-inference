@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import ctypes
 import gc
 import json
 import os
@@ -64,6 +65,10 @@ def _get_session(arch: str, model_dir: Path) -> ort.InferenceSession:
     if _ACTIVE_SESSION is not None:
         _ACTIVE_SESSION = None
         gc.collect()
+        try:
+            ctypes.CDLL("libc.so.6").malloc_trim(0)
+        except OSError:
+            pass
 
     opts = ort.SessionOptions()
     opts.enable_mem_pattern = False
